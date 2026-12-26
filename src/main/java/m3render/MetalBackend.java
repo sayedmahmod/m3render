@@ -12,6 +12,8 @@ import java.nio.file.StandardCopyOption;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import com.mojang.renderpearl.api.textures.GpuTexture;
+
 public final class MetalBackend {
     private static final Logger LOGGER = LoggerFactory.getLogger("m3render");
     private static boolean attempted;
@@ -22,6 +24,8 @@ public final class MetalBackend {
     private MetalBackend() {
     }
 
+    private static String failure;
+
     public static boolean init() {
         if (ready) {
             return true;
@@ -30,17 +34,24 @@ public final class MetalBackend {
             return false;
         }
         attempted = true;
+        failure = "See the game log for the reason.";
         try {
+            VulkanBridge.init();
             Path dir = Files.createTempDirectory("m3render-native");
             Path dylib = extract(dir, "libm3metal.dylib");
             System.load(dylib.toAbsolutePath().toString());
             String source = readMetalSource();
-            ready = nInit(source);
+            ready = nInit(source, VulkanBridge.metalDevice(), VulkanBridge.sharedEvent());
             if (ready) {
-                LOGGER.info("metal backend ready device compile");
+                failure = null;
+                LOGGER.info("metal backend ready on the game's Vulkan device");
             } else {
                 LOGGER.error("metal init failed: {}", nLastError());
             }
+        } catch (IllegalStateException error) {
+            failure = error.getMessage();
+            LOGGER.error("metal backend off: {}", failure);
+            ready = false;
         } catch (Throwable error) {
             LOGGER.error("metal backend failed", error);
             ready = false;
@@ -48,7 +59,15 @@ public final class MetalBackend {
         return ready;
     }
 
-    public static void process(int gameFbo, int depthTex, int colorTex, int width, int height, float[] params, boolean copyColor) {
+    /**
+     * Lights the frame. The game's queue hands over here and takes back when
+     * Metal is done, see {@link VulkanBridge}. {@code copyColor} is off while a
+     * dump runs the same frame again. The opaque and shadow textures may be null.
+     */
+    public static void process(
+        GpuTexture color, GpuTexture depth, GpuTexture opaqueColor, GpuTexture opaqueDepth, GpuTexture shadowDepth,
+        int width, int height, float[] params, boolean copyColor
+    ) {
         if (!ready || width <= 0 || height <= 0) {
             return;
         }
@@ -63,13 +82,24 @@ public final class MetalBackend {
             lastW = width;
             lastH = height;
         }
-        nProcess(gameFbo, depthTex, colorTex, width, height, params, copyColor);
+        long colorPtr = VulkanBridge.metalTexture(color);
+        long depthPtr = VulkanBridge.metalTexture(depth);
+        if (colorPtr == 0L || depthPtr == 0L) {
+            return;
+        }
+        long wait = VulkanBridge.handOver();
+        if (nProcess(colorPtr, depthPtr, VulkanBridge.metalTexture(opaqueColor), VulkanBridge.metalTexture(opaqueDepth),
+            VulkanBridge.metalTexture(shadowDepth), width, height, params, copyColor, wait, VulkanBridge.returnValue())) {
+            VulkanBridge.takeBack();
+        }
+    }
+
+    /** Why the light is off, in words for the player; null while it works. */
+    static String failure() {
+        return failure;
     }
 
     public static String lastError() {
-        if (!ready) {
-            return nLastError();
-        }
         try {
             return nLastError();
         } catch (Throwable ignored) {
@@ -117,15 +147,12 @@ public final class MetalBackend {
         nUploadVoxels(dimXZ, dimY, x, y, z, w, h, d);
     }
 
-    /** Copies the block atlas alpha to Metal so plant shadows can alpha test it. */
-    public static void uploadAtlas(int glTex) {
-        if (!ready || glTex <= 0) {
-            return;
-        }
-        try {
-            nUploadAtlas(glTex);
-        } catch (Throwable ignored) {
+    /** Lets Metal read the block atlas alpha so plant shadows can alpha test it. */
+    public static void uploadAtlas(GpuTexture atlas) {
+        long texture = ready ? VulkanBridge.metalTexture(atlas) : 0L;
+        if (texture != 0L) {
             // Without an atlas plant cells fall back to the plane approximation.
+            nUploadAtlas(texture);
         }
     }
 
@@ -160,34 +187,6 @@ public final class MetalBackend {
             nUploadOceanSpectrum(data);
         } catch (Throwable ignored) {
             // The previous spectrum keeps animating.
-        }
-    }
-
-    /**
-     * Copies colour and depth of the frame as it stands before translucent
-     * terrain is drawn: the sea floor under the water and the true depth of
-     * the water column.
-     */
-    public static void captureOpaque(int gameFbo, int depthTex, int colorTex, int width, int height) {
-        if (!ready || width != lastW || height != lastH || depthTex == 0 || colorTex == 0) {
-            return;
-        }
-        try {
-            nCaptureOpaque(gameFbo, depthTex, colorTex, width, height);
-        } catch (Throwable ignored) {
-            // The water falls back to the voxel depth estimate for this frame.
-        }
-    }
-
-    /** Packs the sun shadow map's depth texture into a surface Metal can read. */
-    public static void packShadowDepth(int depthTex, int size) {
-        if (!ready || depthTex == 0 || size <= 0) {
-            return;
-        }
-        try {
-            nPackShadowDepth(depthTex, size);
-        } catch (Throwable ignored) {
-            // Losing one shadow map costs a frame of entity shadows, nothing more.
         }
     }
 
@@ -251,7 +250,7 @@ public final class MetalBackend {
         nEffects(blasts, boxes, parts, lines, lineCount);
     }
 
-    private static native boolean nInit(String metalSource);
+    private static native boolean nInit(String metalSource, long device, long event);
 
     private static native void nResize(int width, int height);
 
@@ -263,15 +262,13 @@ public final class MetalBackend {
 
     private static native String nTimings();
 
-    private static native void nPackShadowDepth(int depthTex, int size);
-
     private static native ByteBuffer nSharedBuffer(int slot, int bytes);
 
     private static native boolean nUploadBusy(int slot);
 
     private static native void nUploadVoxels(int dimXZ, int dimY, int x, int y, int z, int w, int h, int d);
 
-    private static native void nUploadAtlas(int glTex);
+    private static native void nUploadAtlas(long texture);
 
     private static native void nUploadPlantModels(float[] table);
 
@@ -279,9 +276,9 @@ public final class MetalBackend {
 
     private static native void nUploadOceanSpectrum(float[] data);
 
-    private static native void nCaptureOpaque(int gameFbo, int depthTex, int colorTex, int width, int height);
-
     private static native void nEffects(float[] blasts, int boxes, int parts, float[] lines, int lineCount);
 
-    private static native void nProcess(int gameFbo, int depthTex, int colorTex, int width, int height, float[] params, boolean copyColor);
+    private static native boolean nProcess(
+        long color, long depth, long opaqueColor, long opaqueDepth, long shadowDepth,
+        int width, int height, float[] params, boolean copyColor, long waitValue, long signalValue);
 }

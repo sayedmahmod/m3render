@@ -15,15 +15,10 @@ cp "$ROOT/Shaders.metal" "$OUT/Shaders.metal"
 # The install name keeps the path of this checkout out of the published library.
 xcrun clang++ -shared -install_name @rpath/libm3metal.dylib -fobjc-arc -fPIC -std=c++17 -arch arm64 \
   -mmacosx-version-min=13.0 \
-  -DGL_SILENCE_DEPRECATION \
   -I"$JAVA_HOME/include" \
   -I"$JAVA_HOME/include/darwin" \
   -isysroot "$SDK" \
   -framework Metal \
   -framework Foundation \
-  -framework IOSurface \
-  -framework OpenGL \
-  -framework CoreVideo \
-  -framework AppKit \
   "$ROOT/m3metal.mm" \
   -o "$OUT/libm3metal.dylib"

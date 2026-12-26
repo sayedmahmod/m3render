@@ -74,7 +74,8 @@ final class FarLand {
         if (!state.getFluidState().isEmpty() || state.isAir()) {
             return;
         }
-        int tint = client.getBlockColors().getColor(state, level, cursor, 0);
+        var source = client.getBlockColors().getTintSource(state, 0);
+        int tint = source == null ? -1 : source.colorInWorld(state, level, cursor);
         float bright = tint == -1 ? 0.86F : state.getBlock() instanceof LeavesBlock ? LEAVES : GRASS;
         int rgb = tint == -1 ? state.getMapColor(level, cursor).col : tint;
         if (rgb == 0) {

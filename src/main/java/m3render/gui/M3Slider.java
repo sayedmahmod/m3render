@@ -3,8 +3,7 @@ package m3render.gui;
 import java.util.Locale;
 import java.util.function.DoubleConsumer;
 
-import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.client.gui.components.AbstractSliderButton;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.network.chat.Component;
 
 /**
@@ -13,7 +12,7 @@ import net.minecraft.network.chat.Component;
  * button with a separate handle, which at panel width looks like a control
  * strip rather than a scale.
  */
-public final class M3Slider extends AbstractSliderButton {
+public final class M3Slider extends PanelSlider {
     private static final int TRACK = 0xFF1A1D21;
     private static final int FILL = 0xFF3C6E8F;
     private static final int FILL_HOVER = 0xFF4E8CB4;
@@ -57,7 +56,7 @@ public final class M3Slider extends AbstractSliderButton {
     }
 
     @Override
-    public void renderWidget(GuiGraphics graphics, int mouseX, int mouseY, float delta) {
+    void draw(GuiGraphicsExtractor graphics) {
         int x = getX();
         int y = getY();
         int w = getWidth();
@@ -71,11 +70,11 @@ public final class M3Slider extends AbstractSliderButton {
         graphics.fill(x + w - 1, y, x + w, y + h, BORDER);
         var font = net.minecraft.client.Minecraft.getInstance().font;
         int textY = y + (h - font.lineHeight) / 2 + 1;
-        graphics.drawString(font, label, x + 5, textY, 0xFFE8EAEC, false);
+        graphics.text(font, label, x + 5, textY, 0xFFE8EAEC, false);
         String value = names != null
             ? names[Math.max(0, Math.min(names.length - 1, (int) Math.round(actual())))]
             : String.format(Locale.ROOT, "%.2f", actual());
-        graphics.drawString(font, value, x + w - 5 - font.width(value), textY, 0xFFB6BDC4, false);
+        graphics.text(font, value, x + w - 5 - font.width(value), textY, 0xFFB6BDC4, false);
     }
 
     /** The value the slider currently represents, in its own units. */

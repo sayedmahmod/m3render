@@ -2,7 +2,8 @@ package m3render;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
-import net.minecraft.client.renderer.FogParameters;
+import net.minecraft.client.renderer.fog.FogData;
+import net.minecraft.world.attribute.EnvironmentAttributes;
 
 /**
  * What hangs over the world. The overworld has sun, clouds and weather; the
@@ -35,7 +36,7 @@ public final class Atmosphere {
         if (level == null) {
             return OVERWORLD;
         }
-        return switch (level.effects().skyType()) {
+        return switch (level.dimensionType().skybox()) {
             case NONE -> NETHER;
             case END -> END;
             default -> OVERWORLD;
@@ -43,11 +44,11 @@ public final class Atmosphere {
     }
 
     /** Vanilla's terrain fog of this frame, before it is pushed out. */
-    public static void remember(FogParameters fog) {
-        hazeR = fog.red();
-        hazeG = fog.green();
-        hazeB = fog.blue();
-        hazeEnd = Math.max(16.0F, fog.end());
+    public static void remember(FogData fog) {
+        hazeR = fog.color.x;
+        hazeG = fog.color.y;
+        hazeB = fog.color.z;
+        hazeEnd = Math.max(16.0F, Math.min(fog.renderDistanceEnd, fog.environmentalEnd));
     }
 
     /** Parameters 488..492 and 524..527, see the Uniforms struct in Shaders.metal. */
@@ -58,7 +59,8 @@ public final class Atmosphere {
         params[526] = hazeG;
         params[527] = hazeB;
         params[488] = hazeEnd;
-        params[489] = client.level.getMoonPhase();
+        params[489] = client.gameRenderer.mainCamera().attributeProbe()
+            .getValue(EnvironmentAttributes.MOON_PHASE, 1.0F).index();
         params[490] = M3Settings.stars;
         params[491] = kind == OVERWORLD ? aurora(client) : 0.0F;
         params[492] = kind == OVERWORLD ? RainPuddles.rainbow(client) * M3Settings.rainbow : 0.0F;
@@ -72,9 +74,9 @@ public final class Atmosphere {
 
     /** Fades in and out over some seconds when the player crosses into a cold biome. */
     private static float aurora(Minecraft client) {
-        var camera = client.gameRenderer.getMainCamera();
+        var camera = client.gameRenderer.mainCamera();
         boolean cold = M3Settings.auroraEverywhere
-            || client.level.getBiome(camera.getBlockPosition()).value().getBaseTemperature() < AURORA_TEMPERATURE;
+            || client.level.getBiome(camera.blockPosition()).value().getBaseTemperature() < AURORA_TEMPERATURE;
         long now = System.nanoTime();
         float step = Math.min(0.1F, (now - auroraNanos) / 1.0e9F) / 6.0F;
         auroraNanos = now;

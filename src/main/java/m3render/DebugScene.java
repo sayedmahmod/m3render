@@ -385,11 +385,11 @@ public final class DebugScene {
             return true;
         }
         String name = "m3ui_" + M3ShaderOptionsScreen.tabName(uiTab).toLowerCase(Locale.ROOT) + ".png";
-        Screenshot.grab(client.gameDirectory, name, client.getMainRenderTarget(), message -> { });
+        Screenshot.grab(client.gameDirectory, name, client.gameRenderer.mainRenderTarget(), 1, message -> { });
         uiTab++;
         if (uiTab >= M3ShaderOptionsScreen.tabCount()) {
             uiTab = -1;
-            client.setScreen(null);
+            client.gui.setScreen(null);
             LOGGER.info("shader menu screenshots written");
             return true;
         }
@@ -458,20 +458,20 @@ public final class DebugScene {
             }
         }
 
-        previousHideGui = client.options.hideGui;
+        previousHideGui = client.gui.hud.isHidden();
         previousCameraType = client.options.getCameraType();
         previousRain = client.level.isRaining();
         previousThunder = client.level.isThundering();
-        previousDayTime = client.level.getDayTime();
+        previousDayTime = client.level.getDefaultClockTime();
         previousX = client.player.getX();
         previousY = client.player.getY();
         previousZ = client.player.getZ();
         previousYaw = client.player.getYRot();
         previousPitch = client.player.getXRot();
 
-        client.setScreen(null);
+        client.gui.setScreen(null);
         client.options.setCameraType(CameraType.FIRST_PERSON);
-        client.options.hideGui = true;
+        hideHud(client, true);
         errors.clear();
         active = true;
         restoreCommands = false;
@@ -479,7 +479,7 @@ public final class DebugScene {
         phase = Phase.COMMANDS;
         // A tour never builds the plot: it runs in someone's normal world.
         commands = rebuild && scenes.isEmpty() ? buildSetupCommands()
-            : List.of("gamerule doDaylightCycle false", "gamerule doWeatherCycle false");
+            : List.of("gamerule advance_time false", "gamerule advance_weather false");
         commandIndex = 0;
         cadence = COMMAND_INTERVAL_TICKS - 1;
         LOGGER.info("starting shader lab run {} with {} stages, images {}, rebuild {}",
@@ -533,6 +533,14 @@ public final class DebugScene {
                 // Pseudo command: turn the head at this many degrees per
                 // second until the stage is captured, for smears and ghosts.
                 turnSpeed = Float.parseFloat(command.substring(6).trim());
+                return;
+            }
+            if (command.startsWith("#window ")) {
+                // Pseudo command: "#window width height", as if the window had
+                // been dragged to that size; it stays for the rest of the run.
+                String[] part = command.substring(8).trim().split(" ");
+                client.getWindow().setWindowed(Integer.parseInt(part[0]), Integer.parseInt(part[1]));
+                client.framebufferSizeChanged();
                 return;
             }
             if (command.startsWith("#lens ")) {
@@ -694,6 +702,12 @@ public final class DebugScene {
         LOGGER.info("restoring player and world settings after shader lab");
     }
 
+    private static void hideHud(Minecraft client, boolean hidden) {
+        if (client.gui.hud.isHidden() != hidden) {
+            client.gui.hud.toggle();
+        }
+    }
+
     private static void complete(Minecraft client) {
         Path output = DebugDump.dir(client).resolve("shader-lab").resolve(runId);
         try {
@@ -701,7 +715,7 @@ public final class DebugScene {
             StringBuilder summary = new StringBuilder("status=")
                 .append(errors.isEmpty() ? "complete" : "complete_with_errors")
                 .append("\nrun=").append(runId)
-                .append("\nworld=").append(client.level.dimension().location())
+                .append("\nworld=").append(client.level.dimension().identifier())
                 .append("\nstages=");
             for (Stage stage : plan) {
                 summary.append(stage.name()).append(' ');
@@ -714,7 +728,7 @@ public final class DebugScene {
         } catch (IOException error) {
             LOGGER.error("could not write shader-lab completion marker", error);
         }
-        client.options.hideGui = previousHideGui;
+        hideHud(client, previousHideGui);
         client.options.setCameraType(previousCameraType);
         if (savedSettings != null) {
             // Back to the player's own settings; the override is never saved.
@@ -761,8 +775,8 @@ public final class DebugScene {
         // before anything can be built on them.
         result.add("tp @s -290 100 505");
         result.add("#wait 60");
-        result.add("gamerule doDaylightCycle false");
-        result.add("gamerule doWeatherCycle false");
+        result.add("gamerule advance_time false");
+        result.add("gamerule advance_weather false");
         result.add("time set day");
         result.add("weather clear 1000000");
         result.add("kill @e[type=minecraft:item,x=-324,y=80,z=488,dx=46,dy=40,dz=50]");

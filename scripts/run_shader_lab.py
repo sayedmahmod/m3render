@@ -13,7 +13,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_INSTANCE = ROOT / "lab-instance"
+DEFAULT_INSTANCE = ROOT / "run/lab"
 LAUNCHER = ROOT / "scripts" / "launch_client.py"
 PRESETS = ("OFF", "LOW", "MEDIUM", "HIGH", "ULTRA")
 STAGES = (
@@ -137,6 +137,7 @@ def resolve_stages(spec: str) -> list[str]:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--instance", type=Path, default=DEFAULT_INSTANCE)
+    parser.add_argument("--version", default="26.4.1", help="Minecraft version, default %(default)s")
     parser.add_argument("--world", default="capture_ground")
     parser.add_argument("--width", default="1280")
     parser.add_argument("--height", default="720")
@@ -256,6 +257,8 @@ def main() -> int:
             str(LAUNCHER),
             "--instance",
             str(args.instance),
+            "--version",
+            args.version,
             "--world",
             args.world,
             "--width",
@@ -283,6 +286,9 @@ def main() -> int:
             if marker.is_file() and stage not in reported:
                 reported.add(stage)
                 print(f"Captured: {stage}")
+        if not running_clients(args.instance):
+            print(f"The client is gone. Log: {args.instance / 'm3render-live-test.log'}", file=sys.stderr)
+            return 4
         time.sleep(1)
 
     print(f"Timed out after {args.timeout}s. Partial captures, if any, are in {output_dir}", file=sys.stderr)

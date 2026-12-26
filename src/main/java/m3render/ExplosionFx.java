@@ -105,10 +105,10 @@ public final class ExplosionFx {
         if (client.level == null || client.player == null || !M3Settings.enabled) {
             return;
         }
-        var camera = client.gameRenderer.getMainCamera();
-        var look = camera.getLookVector();
-        Vec3 cam = camera.getPosition();
-        Vec3 target = cam.add(look.x * 14.0, look.y * 14.0, look.z * 14.0);
+        var camera = client.gameRenderer.mainCamera();
+        var look = camera.forwardVector();
+        Vec3 cam = camera.position();
+        Vec3 target = cam.add(look.x() * 14.0, look.y() * 14.0, look.z() * 14.0);
         BlockHitResult hit = client.level.clip(new ClipContext(
             cam, target, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, CollisionContext.empty()));
         Vec3 at = hit.getType() == HitResult.Type.BLOCK
@@ -187,7 +187,7 @@ public final class ExplosionFx {
         if (BLASTS.isEmpty()) {
             return 0;
         }
-        Vec3 cam = client.gameRenderer.getMainCamera().getPosition();
+        Vec3 cam = client.gameRenderer.mainCamera().position();
         float travel = OceanSpectrum.travelAngle(M3Settings.windFrom);
         float wind = 0.45F + 0.10F * Math.min(M3Settings.wind, 14.0F);
         float windX = (float) Math.cos(travel) * wind;
@@ -325,7 +325,7 @@ public final class ExplosionFx {
     }
 
     private static int mute(int channel, int grey) {
-        return Mth.clamp(Math.round(0.55F * channel + 0.45F * grey + 8.0F), 0, 255);
+        return Math.clamp(Math.round(0.55F * channel + 0.45F * grey + 8.0F), 0, 255);
     }
 
     private static int dustRgb(BlockState state, ClientLevel level, BlockPos pos) {
@@ -343,8 +343,8 @@ public final class ExplosionFx {
     // ------------------------------------------------------------- the chunks
 
     private static void spawnDebris(Minecraft client, ClientLevel level, Vec3 origin, float power, float share, float pinned) {
-        RandomSource random = pinned >= 0.0F ? RandomSource.create(BlockPos.containing(origin).asLong()) : level.random;
-        int count = Mth.clamp(Math.round(9.0F * power * share * M3Settings.explosions * M3Settings.explodeDebris), 0, 110);
+        RandomSource random = pinned >= 0.0F ? RandomSource.create(BlockPos.containing(origin).asLong()) : level.getRandom();
+        int count = Math.clamp(Math.round(9.0F * power * share * M3Settings.explosions * M3Settings.explodeDebris), 0, 110);
         BlockPos centre = BlockPos.containing(origin);
         for (int i = 0; i < count; i++) {
             BlockPos source = null;
@@ -429,7 +429,7 @@ public final class ExplosionFx {
             }
             water = wet;
             origin = at;
-            size = (0.35F + 0.68F * power) * Mth.clamp(M3Settings.explodeFireball, 0.2F, 2.0F);
+            size = (0.35F + 0.68F * power) * Math.clamp(M3Settings.explodeFireball, 0.2F, 2.0F);
             float crater = wet ? 0.0F : 0.62F * power;
             float below = ground(level, at.x, at.y, at.z, 0, Math.round(size + 2.0F));
             floor = below;
@@ -498,7 +498,7 @@ public final class ExplosionFx {
                     size * (0.075F + 0.055F * random.nextFloat()), 0.7F + 0.6F * random.nextFloat(),
                     impact(middle, dir.scale(speed), 1.7F, 3.0F, crater)));
             }
-            int glowing = wet ? 0 : Mth.clamp(Math.round(22.0F * power * M3Settings.explodeSparks * Math.min(M3Settings.explosions, 1.5F)), 0, 260);
+            int glowing = wet ? 0 : Math.clamp(Math.round(22.0F * power * M3Settings.explodeSparks * Math.min(M3Settings.explosions, 1.5F)), 0, 260);
             for (int i = 0; i < glowing; i++) {
                 double y = grounded ? random.nextDouble() * 1.05 - 0.05 : random.nextDouble() * 2.0 - 1.0;
                 double yaw = random.nextDouble() * Math.PI * 2.0;
@@ -541,8 +541,8 @@ public final class ExplosionFx {
         /** How much of the sun the smoke takes from the ground under it. */
         float shade(float age) {
             float smoke = Math.max(M3Settings.explodeSmoke, 0.15F);
-            return (water ? 0.5F : 2.2F) * Mth.clamp(age / 0.4F, 0.0F, 1.0F) * (float) Math.exp(-age / (7.0F * smoke))
-                * Mth.clamp((life() - age) / (0.45F * life()), 0.0F, 1.0F);
+            return (water ? 0.5F : 2.2F) * Math.clamp(age / 0.4F, 0.0F, 1.0F) * (float) Math.exp(-age / (7.0F * smoke))
+                * Math.clamp((life() - age) / (0.45F * life()), 0.0F, 1.0F);
         }
 
         /** Adds this blast's parts and its box to {@link #DATA}; false when nothing of it is left. */
@@ -551,7 +551,7 @@ public final class ExplosionFx {
             float smoke = Math.max(M3Settings.explodeSmoke, 0.15F);
             float grow = 1.0F - (float) Math.exp(-age / 0.10F);
             float spread = 1.0F + 0.50F * (1.0F - (float) Math.exp(-age / 3.0F)) + 0.035F * age;
-            float tail = Mth.clamp((life() - age) / (0.45F * life()), 0.0F, 1.0F);
+            float tail = Math.clamp((life() - age) / (0.45F * life()), 0.0F, 1.0F);
             float thick = (water ? 3.0F : 12.0F) / size * tail * (float) Math.exp(-age / ((water ? 1.5F : 8.0F) * smoke)) / (spread * spread);
             // The wind takes hold of the smoke slowly.
             float blown = age * age / (age + 2.0F);
@@ -567,7 +567,7 @@ public final class ExplosionFx {
                 double y = origin.y + 0.3 + ball.dir.y * ball.reach * grow + up;
                 double z = origin.z + ball.dir.z * out + windZ * blown * (0.5F + 0.5F * ball.lift);
                 float heat = ball.heat * (float) Math.exp(-age / ball.cooling);
-                float from = ball.heat > 0.0F || water ? 1.0F : Mth.clamp((age - 0.05F) / 0.5F, 0.0F, 1.0F);
+                float from = ball.heat > 0.0F || water ? 1.0F : Math.clamp((age - 0.05F) / 0.5F, 0.0F, 1.0F);
                 add(x, y, z, radius, x, y, z, radius, heat, thick * from, ball.dust, 1.0F);
             }
             float out = 0.55F * grow + 0.45F * (1.0F - (float) Math.exp(-age / 0.9F));
@@ -575,7 +575,7 @@ public final class ExplosionFx {
             for (Dust puff : dust) {
                 float radius = puff.radius * (0.35F + 0.65F * grow) * (1.0F + 0.9F * (1.0F - (float) Math.exp(-age / 2.0F)));
                 float along = puff.reach * out;
-                float bottom = Mth.lerp(Mth.clamp((along - 0.7F * size) / Math.max(puff.reach - 0.7F * size, 0.1F), 0.0F, 1.0F), puff.near, puff.far);
+                float bottom = Mth.lerp(Math.clamp((along - 0.7F * size) / Math.max(puff.reach - 0.7F * size, 0.1F), 0.0F, 1.0F), puff.near, puff.far);
                 double x = origin.x + puff.x * along + windX * blown * 0.35F;
                 double y = bottom + 0.45F * radius + 0.10F * age;
                 double z = origin.z + puff.z * along + windZ * blown * 0.35F;
@@ -583,7 +583,7 @@ public final class ExplosionFx {
                     0.0F, haze / (1.0F + 0.25F * age), 1.0F, 0.8F);
             }
             for (Jet jet : jets) {
-                float strength = Mth.clamp(age / 0.03F, 0.0F, 1.0F) * (float) Math.exp(-Math.max(age - 0.25F, 0.0F) / (0.34F * jet.fade)
+                float strength = Math.clamp(age / 0.03F, 0.0F, 1.0F) * (float) Math.exp(-Math.max(age - 0.25F, 0.0F) / (0.34F * jet.fade)
                     - Math.max(age - jet.hit, 0.0F) / 0.12F);
                 if (strength < 0.03F) {
                     continue;
@@ -619,7 +619,7 @@ public final class ExplosionFx {
             for (int axis = 0; axis < 3; axis++) {
                 DATA[box + axis] = 0.5F * (low[axis] + high[axis]);
                 DATA[box + 4 + axis] = 0.5F * (high[axis] - low[axis]);
-                DATA[box + 12 + axis] = Mth.clamp(colour[axis], 0.03F, 0.85F);
+                DATA[box + 12 + axis] = Math.clamp(colour[axis], 0.03F, 0.85F);
             }
             DATA[box + 3] = age;
             // The billows grow with the cloud and hang on to it.
@@ -666,7 +666,7 @@ public final class ExplosionFx {
                 Vec3 end = flight(spark.speed, age - Math.min(0.020F, age), 1.5F);
                 float left = 1.0F - age / spark.life;
                 float heat = spark.heat * (0.55F + 0.45F * left) - 0.10F * (1.0F - left);
-                double kelvin = 900.0 + 2500.0 * Mth.clamp(heat, 0.0F, 1.0F);
+                double kelvin = 900.0 + 2500.0 * Math.clamp(heat, 0.0F, 1.0F);
                 float bright = 2.2F * Math.min(left * 5.0F, 1.0F);
                 lines.add(origin.x + head.x, origin.y + 0.3 + head.y, origin.z + head.z, spark.radius,
                     origin.x + end.x, origin.y + 0.3 + end.y, origin.z + end.z, spark.radius * 0.6F,

@@ -6,7 +6,7 @@
 Volumetric clouds, real water, traced shadows and rain, computed directly on the Mac's GPU.
 You do not need Iris or a GLSL shader pack.
 
-![Minecraft 1.21.4](https://img.shields.io/badge/Minecraft-1.21.4-62b47a?style=flat-square)
+![Minecraft 26.4.1, 26.4, 26.3 and 1.21.4](https://img.shields.io/badge/Minecraft-26.4.1%20%7C%2026.4%20%7C%2026.3%20%7C%201.21.4-62b47a?style=flat-square)
 ![Fabric](https://img.shields.io/badge/loader-Fabric-dbd0b4?style=flat-square)
 ![macOS Apple Silicon](https://img.shields.io/badge/macOS-Apple%20Silicon-lightgrey?style=flat-square&logo=apple)
 ![License MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)
@@ -28,7 +28,7 @@ On an M3 Pro at 2560×1440, the LOW preset averages **117 fps**, HIGH **62 fps**
 
 The pictures rest on **physics and published measurements**: a JONSWAP wave spectrum, Fresnel's equations, absorption spectra of real water, black-body fire and a thin lens. [The science behind it](#the-science-behind-it) shows the formulas and plots.
 
-Everything runs as native `.metal` kernels. Nothing goes through Apple's OpenGL-to-Metal translation of GLSL.
+Everything runs as native `.metal` kernels. Nothing goes through Apple's OpenGL-to-Metal translation of GLSL. On Minecraft 26.3 and newer the mod works on the game's own **Vulkan** renderer and shares its textures with Metal without copying them through the CPU.
 
 ---
 
@@ -352,7 +352,7 @@ The benchmark has 17 scenes in total. All of them, including vanilla and MEDIUM,
 
 ![Average fps](docs/images/fps_chart_2026-12.png)
 
-Test system: MacBook Pro with M3 Pro, rendered at 2560×1440, render distance 12 chunks, VSync off. Measured on 26 December 2026 with the `Natural` look and default presets (including volumetric clouds, rebuilt ocean/surf and depth of field on HIGH and ULTRA). The table shows averages over 17 scenes.
+Test system: MacBook Pro with M3 Pro, rendered at 2560×1440, render distance 12 chunks, VSync off. Measured on 26 December 2026 on Minecraft 1.21.4 with the `Natural` look and default presets (including volumetric clouds, rebuilt ocean/surf and depth of field on HIGH and ULTRA). The table shows averages over 17 scenes.
 
 | Renderer | Avg fps | 99th percentile frame time |
 |---|---:|---:|
@@ -368,7 +368,7 @@ Test system: MacBook Pro with M3 Pro, rendered at 2560×1440, render distance 12
 - **HIGH and ULTRA** light every pixel at full resolution with more rays and depth of field on by default (turning depth of field off in the *Grade* tab saves about 1.7 ms of GPU time per frame).
 - During this run, macOS's `CacheDelete` (`deleted`) daemon used 1.6–3.9 CPU cores in the background, which lowered the CPU-bound numbers (for comparison, on an idle machine on 25 December Vanilla averaged 504 fps and M3 LOW 154 fps; see [docs/benchmark.md](docs/benchmark.md)).
 - Surf breaking close to the camera and ray tracing cost extra. **Target FPS** in the *Looks* tab lowers the render scale for you when the GPU cannot keep up.
-- The Java garbage collector causes short stutters while you explore. All runs above used `-XX:+UseZGC -XX:+ZGenerational`. Add these flags to the JVM arguments of your launcher profile if you notice stutters.
+- The Java garbage collector causes short stutters while you explore. All runs above used `-XX:+UseZGC -XX:+ZGenerational`. If you notice stutters, add `-XX:+UseZGC` to the JVM arguments of your launcher profile; on Minecraft 1.21.4 also add `-XX:+ZGenerational`.
 
 ---
 
@@ -378,11 +378,19 @@ Test system: MacBook Pro with M3 Pro, rendered at 2560×1440, render distance 12
 |---|---|
 | **Computer** | Mac with Apple Silicon (M1 or newer). Tested on an M3 Pro. |
 | **macOS** | 13 Ventura or newer |
-| **Minecraft** | Java Edition **1.21.4** |
-| **Mod loader** | [Fabric Loader](https://fabricmc.net/use/installer/) 0.16.0 or newer |
-| **Required mod** | [Fabric API](https://modrinth.com/mod/fabric-api) for 1.21.4 |
-| **Recommended** | [Sodium](https://modrinth.com/mod/sodium) for 1.21.4 |
-| **Java** | 21 (the Minecraft Launcher includes it) |
+| **Minecraft** | Java Edition **26.4.1**, **26.4**, **26.3** or **1.21.4** |
+| **Mod loader** | [Fabric Loader](https://fabricmc.net/use/installer/) 0.20.0 or newer (0.16.0 for 1.21.4) |
+| **Required mod** | [Fabric API](https://modrinth.com/mod/fabric-api) for your Minecraft version |
+| **Recommended** | [Sodium](https://modrinth.com/mod/sodium) for your Minecraft version |
+| **Java** | 25, or 21 for Minecraft 1.21.4 (the Minecraft Launcher includes both) |
+
+Pick the file for your Minecraft version:
+
+| Minecraft | File | Renderer it works with | Source |
+|---|---|---|---|
+| 26.4.1, 26.4 | `m3render-1.1.0+mc26.4.jar` | Vulkan | branch [`mc26`](https://github.com/sayedmahmod/m3render/tree/mc26) |
+| 26.3 | `m3render-1.1.0+mc26.3.jar` | Vulkan | branch [`mc26`](https://github.com/sayedmahmod/m3render/tree/mc26) |
+| 1.21.4 | `m3render-1.0.0.jar` | OpenGL | branch [`main`](https://github.com/sayedmahmod/m3render/tree/main) |
 
 Windows, Linux and Intel Macs are **not supported**, because the whole renderer is written for Metal.
 
@@ -390,11 +398,11 @@ Windows, Linux and Intel Macs are **not supported**, because the whole renderer 
 
 ## Installation
 
-1. **Install Fabric for 1.21.4.** Run the [Fabric installer](https://fabricmc.net/use/installer/), choose Minecraft **1.21.4** and click *Install*. The Minecraft Launcher now has a `fabric-loader-…-1.21.4` profile.
+1. **Install Fabric.** Run the [Fabric installer](https://fabricmc.net/use/installer/), choose your Minecraft version and click *Install*. The Minecraft Launcher now has a `fabric-loader-…` profile for it.
 2. **Download the mods:**
-   - `m3render-1.0.0.jar` from the [Releases](../../releases) page. You can also [build it yourself](#building-from-source).
-   - [Fabric API](https://modrinth.com/mod/fabric-api/versions?g=1.21.4) for 1.21.4.
-   - Optional: [Sodium](https://modrinth.com/mod/sodium/versions?g=1.21.4) for 1.21.4.
+   - The M3 Render jar for your Minecraft version (see the table above) from the [Releases](../../releases) page. You can also [build it yourself](#building-from-source).
+   - [Fabric API](https://modrinth.com/mod/fabric-api/versions) for the same version.
+   - Optional: [Sodium](https://modrinth.com/mod/sodium/versions) for the same version.
 3. **Copy the jars** into your mods folder:
    ```
    ~/Library/Application Support/minecraft/mods/
@@ -404,7 +412,9 @@ Windows, Linux and Intel Macs are **not supported**, because the whole renderer 
 5. **Choose a preset.** Press <kbd>O</kbd> and pick LOW, MEDIUM, HIGH or ULTRA.
 
 Make sure these video settings are correct:
-- **Graphics: Fancy**, not *Fabulous!* M3 Render switches itself off with Fabulous graphics, because it does its own transparency.
+- **Minecraft 26.3 and newer, Graphics API:** *Default* or *Prefer Vulkan*. M3 Render needs the Vulkan renderer and makes *Default* pick it. If the game runs on OpenGL, for example after a crash, M3 Render stays off and tells you so when you join a world.
+- **Minecraft 26.3 and newer, Improved Transparency:** off.
+- **Minecraft 1.21.4, Graphics: Fancy**, not *Fabulous!* M3 Render switches itself off with Fabulous graphics, because it does its own transparency.
 - **Iris:** you can keep it installed, but turn its shader pack **off**. M3 Render steps aside while an Iris shader pack is active.
 
 ---
@@ -441,22 +451,31 @@ Settings are saved in `.minecraft/config/m3render.json`. Your own looks are save
 
 - Runs on **macOS with Apple Silicon only**.
 - Ambient occlusion and shadows are not accumulated over time, so you may see some noise in motion.
-- Iris shader packs and *Fabulous!* graphics switch M3 Render off.
+- Iris shader packs switch M3 Render off. On 1.21.4, *Fabulous!* graphics do too.
+- On Minecraft 26.3 and newer, M3 Render needs the Vulkan renderer. It does not work with OpenGL there.
 - With *Hide Lightning Flashes* turned on in Minecraft's accessibility settings, lightning is drawn in a soft version without bright flashes.
 
 ---
 
 ## Building from source
 
-You need Xcode Command Line Tools (`xcode-select --install`) and JDK 21.
+You need Xcode Command Line Tools (`xcode-select --install`) and a JDK: 25 for the branch `mc26` (Minecraft 26.3 and newer), 21 for the branch `main` (Minecraft 1.21.4).
 
 ```sh
 git clone https://github.com/sayedmahmod/m3render.git
 cd m3render
+
+# Minecraft 26.4 and 26.4.1, then 26.3
+git switch mc26
+./gradlew build
+./gradlew build -Pmc=26.3
+
+# Minecraft 1.21.4
+git switch main
 ./gradlew build
 ```
 
-The mod jar is written to `build/libs/m3render-1.0.0.jar`. During the build, Gradle compiles `native/m3metal.mm` into `libm3metal.dylib` and packs it into the jar together with `native/Shaders.metal`. The Metal shaders compile when the game starts. If a shader has an error, the error shows up in the F8 debug dump (`metalError` in `info.txt`).
+The mod jars are written to `build/26.4/libs/`, `build/26.3/libs/` and, for 1.21.4, `build/libs/`. During the build, Gradle compiles `native/m3metal.mm` into `libm3metal.dylib` and packs it into the jar together with `native/Shaders.metal`. The Metal shaders compile when the game starts. If a shader has an error, the error shows up in the F8 debug dump (`metalError` in `info.txt`).
 
 > On exFAT drives, macOS writes `._*` files that confuse Gradle. If a build fails for no clear reason, run `find . -name "._*" -delete` first.
 

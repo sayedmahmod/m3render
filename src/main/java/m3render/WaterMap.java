@@ -496,7 +496,7 @@ public final class WaterMap {
                 int solid = 0;
                 while (solid < 15) {
                     BlockState state = chunk.getBlockState(cursor.set(x, sea + solid, z));
-                    if (!state.blocksMotion() || state.getBlock() instanceof LeavesBlock) {
+                    if (!blocksMotion(state) || state.getBlock() instanceof LeavesBlock) {
                         break;
                     }
                     solid++;
@@ -523,7 +523,7 @@ public final class WaterMap {
                         }
                         break;
                     }
-                    solidAbove = state.blocksMotion() && !(state.getBlock() instanceof LeavesBlock);
+                    solidAbove = blocksMotion(state) && !(state.getBlock() instanceof LeavesBlock);
                     if (solidAbove && isGround(state)) {
                         // Natural ground: nothing below it is open water, and
                         // stopping here keeps the scan at one read per column
@@ -569,7 +569,7 @@ public final class WaterMap {
                 byte newFlowX = (byte) Math.round(Math.max(-1.0F, Math.min(1.0F, fx)) * 127.0F);
                 byte newFlowZ = (byte) Math.round(Math.max(-1.0F, Math.min(1.0F, fz)) * 127.0F);
                 // Biomes are stored per 4x4x4 cell; read the cell under the surface.
-                Holder<Biome> holder = chunk.getNoiseBiome(x >> 2, found >> 2, z >> 2);
+                Holder<Biome> holder = Compat.biome(chunk, x, found, z);
                 byte newBiome = (byte) biomeKind(holder);
                 differs |= oldTop != found + 129 || height[idx] != newHeight || flags[idx] != (byte) f
                     || depth[idx] != newDepth || flowX[idx] != newFlowX || flowZ[idx] != newFlowZ
@@ -586,6 +586,10 @@ public final class WaterMap {
         return differs;
     }
 
+    private static boolean blocksMotion(BlockState state) {
+        return state.isSolid() && !state.is(Blocks.COBWEB) && !state.is(Blocks.BAMBOO_SAPLING);
+    }
+
     private static boolean isGround(BlockState state) {
         return state.is(BlockTags.DIRT) || state.is(BlockTags.BASE_STONE_OVERWORLD) || state.is(BlockTags.SAND)
             || state.is(BlockTags.TERRACOTTA) || state.is(Blocks.GRAVEL) || state.is(BlockTags.SNOW)
@@ -597,7 +601,7 @@ public final class WaterMap {
         if (y + 129 < 1 || y + 129 > 1023) {
             return 0;
         }
-        Biome biome = chunk.getNoiseBiome(x >> 2, (y + 1) >> 2, z >> 2).value();
+        Biome biome = Compat.biome(chunk, x, y + 1, z).value();
         int falls = switch (biome.getPrecipitationAt(cursor.set(x, y + 1, z), level.getSeaLevel())) {
             case RAIN -> 1;
             case SNOW -> 2;
@@ -607,7 +611,7 @@ public final class WaterMap {
     }
 
     private static boolean isFalling(FluidState fluid) {
-        return !fluid.isSource() && fluid.hasProperty(FlowingFluid.FALLING) && fluid.getValue(FlowingFluid.FALLING);
+        return !fluid.isSource() && Compat.falling(fluid);
     }
 
     private static int biomeKind(Holder<Biome> holder) {

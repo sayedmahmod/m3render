@@ -4,17 +4,16 @@ import java.io.IOException;
 
 import org.joml.Matrix4f;
 import org.joml.Vector3f;
+import org.joml.Vector3fc;
 import org.joml.Vector4f;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import org.lwjgl.opengl.GL30C;
-
 import com.mojang.blaze3d.pipeline.RenderTarget;
+import com.mojang.blaze3d.pipeline.TextureTarget;
 import com.mojang.blaze3d.systems.RenderSystem;
-
-import m3render.mixin.GameRendererAccessor;
+import com.mojang.renderpearl.api.GpuFormat;
 
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
@@ -22,6 +21,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.tags.FluidTags;
 import net.minecraft.util.Mth;
 import net.minecraft.world.level.LightLayer;
+import net.minecraft.world.attribute.EnvironmentAttributes;
 import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.level.material.FluidState;
 import net.minecraft.world.level.material.FogType;
@@ -51,16 +51,9 @@ public final class PostPipeline {
     private volatile float[] pendingSpectrum;
     private volatile boolean spectrumBuilding;
     private Matrix4f lastProj = new Matrix4f();
-    private Matrix4f lastRsProj = new Matrix4f();
-    private boolean dumping;
-
-    /** Kept for comparison in the debug dump; getFov reports a wider fov than the world pass uses. */
-    private static Matrix4f worldProjection(Minecraft client) {
-        Camera camera = client.gameRenderer.getMainCamera();
-        float partial = client.getDeltaTracker().getGameTimeDeltaPartialTick(true);
-        float fov = ((GameRendererAccessor) client.gameRenderer).m3render$getFov(camera, partial, true);
-        return client.gameRenderer.getProjectionMatrix(fov);
-    }
+    /** The frame before anything translucent landed on it. */
+    private TextureTarget opaque;
+    private boolean opaqueReady;
 
     public void init() {
         if (ready || failed) {
@@ -71,37 +64,42 @@ public final class PostPipeline {
             LOGGER.error("pipeline disabled");
             return;
         }
+        FlatLightmap.create();
         ready = true;
         LOGGER.info("pipeline ready");
     }
 
-    public void apply(Minecraft client) {
+    boolean ready() {
+        return ready;
+    }
+
+    /** {@code worldProjection} is what the game drew the world with: depth 1 near to 0 far. */
+    public void apply(Minecraft client, Matrix4f worldProjection) {
         if (!ready || client.level == null || client.player == null) {
             return;
         }
         if (irisShadersOn()) {
             return;
         }
-        RenderTarget target = client.getMainRenderTarget();
-        target.bindWrite(false);
-        int boundFbo = GL30C.glGetInteger(GL30C.GL_DRAW_FRAMEBUFFER_BINDING);
+        RenderTarget target = client.gameRenderer.mainRenderTarget();
         int width = target.width;
         int height = target.height;
         if (width <= 0 || height <= 0) {
             return;
         }
-        var camPosition = client.gameRenderer.getMainCamera().getPosition();
+        // The shader works with depth from -1 near to 1 far.
+        lastProj = new Matrix4f(worldProjection);
+        lastProj.setRow(2, worldProjection.getRow(3, new Vector4f()).sub(worldProjection.getRow(2, new Vector4f()).mul(2.0F)));
+        var camPosition = client.gameRenderer.mainCamera().position();
         PlantModels.update(client);
         voxels.update(client.level, camPosition.x, camPosition.y, camPosition.z);
         waterMap.update(client.level, camPosition.x, camPosition.z, M3Settings.waterDistance * 16);
         updateSpectrum();
         float partial = client.getDeltaTracker().getGameTimeDeltaPartialTick(true);
         boolean dump = DebugDump.consume();
-        dumping = dump;
-        // MEDIUM and above use animated entity meshes. The expensive
-        // validation readback is restricted to F8 dumps.
+        // MEDIUM and above use animated entity meshes.
         sunShadow.render(client, partial, sunWorld(client),
-            M3Settings.meshShadows && M3Settings.shadows > 0.01F ? 1024 : 0, dump);
+            M3Settings.meshShadows && M3Settings.shadows > 0.01F ? 1024 : 0);
         if (dump && DebugDump.wants("00_before.png")) {
             DebugDump.saveShot(client, "00_before.png");
         }
@@ -111,47 +109,46 @@ public final class PostPipeline {
         // Native readbacks are useful in an F8 dump but catastrophic in the
         // regular render loop. This spare parameter gates all diagnostics.
         params[111] = dump ? 1.0F : 0.0F;
-        int srcFbo = boundFbo != 0 ? boundFbo : target.frameBufferId;
-        MetalBackend.process(srcFbo, target.getDepthTextureId(), target.getColorTextureId(), width, height, params, true);
+        process(target, true);
+        opaqueReady = false;
         RainPuddles.simulated();
         if (!dump) {
-            LightmapControl.restore(client, client.getDeltaTracker().getGameTimeDeltaPartialTick(true));
             return;
         }
         String firstStats = MetalBackend.pixelStats();
         if (DebugDump.wants("01_after.png")) {
             DebugDump.saveShot(client, "01_after.png");
         }
-        runDebug(client, srcFbo, target, width, height, 1.0F, "02_depth.png");
-        runDebug(client, srcFbo, target, width, height, 2.0F, "03_normals.png");
-        runDebug(client, srcFbo, target, width, height, 3.0F, "04_ao.png");
-        runDebug(client, srcFbo, target, width, height, 4.0F, "05_raw.png");
-        runDebug(client, srcFbo, target, width, height, 5.0F, "06_shadows.png");
-        String constStats = runDebug(client, srcFbo, target, width, height, 6.0F, "07_metalconst.png")
+        runDebug(client, target, 1.0F, "02_depth.png");
+        runDebug(client, target, 2.0F, "03_normals.png");
+        runDebug(client, target, 3.0F, "04_ao.png");
+        runDebug(client, target, 4.0F, "05_raw.png");
+        runDebug(client, target, 5.0F, "06_shadows.png");
+        String constStats = runDebug(client, target, 6.0F, "07_metalconst.png")
             ? MetalBackend.pixelStats() : "skipped";
-        String depthRawStats = runDebug(client, srcFbo, target, width, height, 7.0F, "08_depthraw.png")
+        String depthRawStats = runDebug(client, target, 7.0F, "08_depthraw.png")
             ? MetalBackend.pixelStats() : "skipped";
-        runDebug(client, srcFbo, target, width, height, 8.0F, "09_voxels.png");
-        runDebug(client, srcFbo, target, width, height, 9.0F, "10_worldpos.png");
-        runDebug(client, srcFbo, target, width, height, 10.0F, "11_voxhit.png");
-        runDebug(client, srcFbo, target, width, height, 11.0F, "12_voxlight.png");
-        runDebug(client, srcFbo, target, width, height, 12.0F, "13_worldrel.png");
-        runDebug(client, srcFbo, target, width, height, 13.0F, "14_viewpos.png");
-        runDebug(client, srcFbo, target, width, height, 14.0F, "15_sundisc.png");
-        runDebug(client, srcFbo, target, width, height, 15.0F, "16_uni1.png");
-        runDebug(client, srcFbo, target, width, height, 16.0F, "17_uni2.png");
-        runDebug(client, srcFbo, target, width, height, 17.0F, "18_voxsolid.png");
-        runDebug(client, srcFbo, target, width, height, 18.0F, "19_entshadow.png");
-        runDebug(client, srcFbo, target, width, height, 19.0F, "21_shadowmap.png");
-        runDebug(client, srcFbo, target, width, height, 20.0F, "22_shadowuv.png");
-        runDebug(client, srcFbo, target, width, height, 21.0F, "23_sunvis.png");
-        runDebug(client, srcFbo, target, width, height, 22.0F, "24_waterclass.png");
-        runDebug(client, srcFbo, target, width, height, 23.0F, "25_waterdepth.png");
-        runDebug(client, srcFbo, target, width, height, 24.0F, "26_waterwaves.png");
-        runDebug(client, srcFbo, target, width, height, 25.0F, "27_stone.png");
-        runDebug(client, srcFbo, target, width, height, 26.0F, "28_puddles.png");
+        runDebug(client, target, 8.0F, "09_voxels.png");
+        runDebug(client, target, 9.0F, "10_worldpos.png");
+        runDebug(client, target, 10.0F, "11_voxhit.png");
+        runDebug(client, target, 11.0F, "12_voxlight.png");
+        runDebug(client, target, 12.0F, "13_worldrel.png");
+        runDebug(client, target, 13.0F, "14_viewpos.png");
+        runDebug(client, target, 14.0F, "15_sundisc.png");
+        runDebug(client, target, 15.0F, "16_uni1.png");
+        runDebug(client, target, 16.0F, "17_uni2.png");
+        runDebug(client, target, 17.0F, "18_voxsolid.png");
+        runDebug(client, target, 18.0F, "19_entshadow.png");
+        runDebug(client, target, 19.0F, "21_shadowmap.png");
+        runDebug(client, target, 20.0F, "22_shadowuv.png");
+        runDebug(client, target, 21.0F, "23_sunvis.png");
+        runDebug(client, target, 22.0F, "24_waterclass.png");
+        runDebug(client, target, 23.0F, "25_waterdepth.png");
+        runDebug(client, target, 24.0F, "26_waterwaves.png");
+        runDebug(client, target, 25.0F, "27_stone.png");
+        runDebug(client, target, 26.0F, "28_puddles.png");
         if (DebugDump.wants("29_watermap.png")) {
-            Vec3 cam = client.gameRenderer.getMainCamera().getPosition();
+            Vec3 cam = client.gameRenderer.mainCamera().position();
             try {
                 waterMap.writeTopView(DebugDump.file(client, "29_watermap.png"), cam.x, cam.z);
             } catch (IOException error) {
@@ -159,25 +156,21 @@ public final class PostPipeline {
             }
         }
         fillParams(client, 0.0F);
-        MetalBackend.process(srcFbo, target.getDepthTextureId(), target.getColorTextureId(), width, height, params, false);
-        FogType fog = client.gameRenderer.getMainCamera().getFluidInCamera();
+        process(target, false);
+        FogType fog = Compat.fluid(client.gameRenderer.mainCamera());
         Vector3f fogColor = fogColor(client, fog);
         Vector3f sun = sunView(client);
-        Camera camera = client.gameRenderer.getMainCamera();
+        Camera camera = client.gameRenderer.mainCamera();
         DebugDump.requestFinal(DebugDump.format(
             "width", width,
             "height", height,
-            "fbo", target.frameBufferId,
-            "boundFbo", boundFbo,
-            "srcFbo", srcFbo,
-            "colorTex", target.getColorTextureId(),
             "sunX", sun.x,
             "sunY", sun.y,
             "sunZ", sun.z,
-            "camYaw", camera.getYRot(),
-            "camPitch", camera.getXRot(),
-            "timeOfDay", client.level.getTimeOfDay(1.0F),
-            "skyDarken", client.level.getSkyDarken(1.0F),
+            "camYaw", camera.yRot(),
+            "camPitch", camera.xRot(),
+            "timeOfDay", sunAngle(client) / 360.0F,
+            "skyDarken", client.level.getSkyDarken(),
             "fogType", fog,
             "fogR", fogColor.x,
             "fogG", fogColor.y,
@@ -190,14 +183,13 @@ public final class PostPipeline {
             "profile", M3Settings.profile,
             "sunWorldY", params[39],
             "projUsed", matrixLine(lastProj),
-            "projGetFov", matrixLine(lastRsProj),
-            "depthFar", client.gameRenderer.getDepthFar(),
-            "camX", (float) camera.getPosition().x,
-            "camY", (float) camera.getPosition().y,
-            "camZ", (float) camera.getPosition().z,
-            "look", vecLine(camera.getLookVector()),
-            "up", vecLine(camera.getUpVector()),
-            "left", vecLine(camera.getLeftVector()),
+            "depthFar", client.gameRenderer.gameRenderState().levelRenderState.cameraRenderState.depthFar,
+            "camX", (float) camera.position().x,
+            "camY", (float) camera.position().y,
+            "camZ", (float) camera.position().z,
+            "look", vecLine(camera.forwardVector()),
+            "up", vecLine(camera.upVector()),
+            "left", vecLine(camera.leftVector()),
             "hit", hitLine(client),
             "invView", matrixLine(invView(camera)),
             "fps", client.getFps(),
@@ -217,7 +209,7 @@ public final class PostPipeline {
             "sunShadow", sunShadow.stats(),
             "relight", M3Settings.relight,
             "deshade", M3Settings.deshade,
-            "lightmapFlat", LightmapControl.flattened(),
+            "lightmapFlat", M3Settings.relight,
             "metalError", MetalBackend.lastError(),
             "depthStats", MetalBackend.debugStats(),
             "firstStats", firstStats,
@@ -225,18 +217,35 @@ public final class PostPipeline {
             "constStats", constStats,
             "depthRawStats", depthRawStats
         ));
-        LightmapControl.restore(client, client.getDeltaTracker().getGameTimeDeltaPartialTick(true));
         LOGGER.info("debug dump complete");
     }
 
-    /** Called just before translucent terrain; see LevelRendererMixin. */
-    public void captureOpaque(Minecraft client) {
-        if (!ready || client.level == null || Minecraft.useShaderTransparency() || irisShadersOn()) {
+    private void process(RenderTarget target, boolean copyColor) {
+        MetalBackend.process(target.getColorTexture(), target.getDepthTexture(),
+            opaqueReady ? opaque.getColorTexture() : null, opaqueReady ? opaque.getDepthTexture() : null,
+            sunShadow.depth(), target.width, target.height, params, copyColor);
+    }
+
+    /**
+     * Keeps the frame as it stands before anything translucent is drawn: the
+     * sea floor under the water and the true depth of the water column. Not
+     * while a render pass is open; see LevelRendererMixin.
+     */
+    void captureOpaque(Minecraft client) {
+        opaqueReady = false;
+        RenderTarget target = client.gameRenderer.mainRenderTarget();
+        if (!ready || client.level == null || target.width <= 0 || target.height <= 0) {
             return;
         }
-        RenderTarget target = client.getMainRenderTarget();
-        MetalBackend.captureOpaque(target.frameBufferId, target.getDepthTextureId(), target.getColorTextureId(),
-            target.width, target.height);
+        if (opaque == null || opaque.width != target.width || opaque.height != target.height) {
+            if (opaque != null) {
+                opaque.destroyBuffers();
+            }
+            opaque = new TextureTarget("m3render opaque", target.width, target.height, GpuFormat.RGBA8_UNORM, GpuFormat.D32_FLOAT);
+        }
+        opaque.copyColorFrom(target);
+        opaque.copyDepthFrom(target);
+        opaqueReady = true;
     }
 
     /** Rebuilds the wave spectrum off-thread when the wind or the sea height moves. */
@@ -275,26 +284,22 @@ public final class PostPipeline {
     }
 
     /** Renders one diagnostic view and saves it, unless the capture skips it. */
-    private boolean runDebug(Minecraft client, int srcFbo, RenderTarget target, int width, int height, float mode, String name) {
+    private boolean runDebug(Minecraft client, RenderTarget target, float mode, String name) {
         if (!DebugDump.wants(name)) {
             return false;
         }
         fillParams(client, mode);
-        MetalBackend.process(srcFbo, target.getDepthTextureId(), target.getColorTextureId(), width, height, params, false);
+        process(target, false);
         DebugDump.saveShot(client, name);
         return true;
     }
 
     private void fillParams(Minecraft client, float debugMode) {
-        FogType fog = client.gameRenderer.getMainCamera().getFluidInCamera();
+        FogType fog = Compat.fluid(client.gameRenderer.mainCamera());
         Vector3f fogColor = fogColor(client, fog);
         Vector3f sun = sunView(client);
-        Matrix4f proj = new Matrix4f(RenderSystem.getProjectionMatrix());
+        Matrix4f proj = lastProj;
         new Matrix4f(proj).invert().get(invScratch);
-        lastProj = proj;
-        if (dumping) {
-            lastRsProj = worldProjection(client);
-        }
         params[0] = M3Settings.exposure;
         params[1] = M3Settings.bloom;
         params[2] = client.level.getRainLevel(client.getDeltaTracker().getGameTimeDeltaPartialTick(true));
@@ -315,8 +320,8 @@ public final class PostPipeline {
         params[17] = M3Settings.shadows;
         System.arraycopy(invScratch, 0, params, 18, 16);
         params[34] = debugMode;
-        Camera camera = client.gameRenderer.getMainCamera();
-        var camPos = camera.getPosition();
+        Camera camera = client.gameRenderer.mainCamera();
+        var camPos = camera.position();
         params[35] = (float) camPos.x;
         params[36] = (float) camPos.y;
         params[37] = (float) camPos.z;
@@ -420,7 +425,6 @@ public final class PostPipeline {
         params[474] = M3Settings.perfSkip;
         params[475] = renderScale;
         params[476] = RainPuddles.wetPossible() ? 1.0F : 0.0F;
-        params[477] = M3Settings.strictSync ? 1.0F : 0.0F;
         params[478] = M3Settings.dofBlades;
         params[479] = M3Settings.dofSamples;
         params[595] = M3Settings.rainHaze;
@@ -478,11 +482,8 @@ public final class PostPipeline {
     /**
      * Direction from the world to the sun.
      *
-     * <p>Vanilla draws the sky with rotateY(-90 deg) then rotateX(timeOfDay * 360 deg),
-     * so the sun's (0, 1, 0) maps to (-sin a, cos a, 0) with a = timeOfDay * 2pi.
-     * getTimeOfDay is already frac(dayTime / 24000 - 0.25), which puts noon at 0.0 —
-     * the old "noon at 0.25" offset put the sun on the horizon at midday and flipped
-     * every shadow in the frame.
+     * <p>Vanilla draws the sky with rotateY(-90 deg) then rotateX(sun angle), so
+     * the sun's (0, 1, 0) maps to (-sin a, cos a, 0). The angle is 0 at noon.
      */
     /**
      * Blocks of water between the camera and the surface straight above it, 0
@@ -513,17 +514,22 @@ public final class PostPipeline {
             // No sun there: far below the horizon it lights nothing.
             return new Vector3f(0.0F, -1.0F, 0.0F);
         }
-        float time = client.level.getTimeOfDay(1.0F);
-        float angle = time * ((float) Math.PI * 2.0F);
+        float angle = (float) Math.toRadians(sunAngle(client));
         return new Vector3f(-Mth.sin(angle), Mth.cos(angle), 0.0F).normalize();
+    }
+
+    /** Degrees the sun has turned since noon. */
+    static float sunAngle(Minecraft client) {
+        return client.gameRenderer.mainCamera().attributeProbe()
+            .getValue(EnvironmentAttributes.SUN_ANGLE, client.getDeltaTracker().getGameTimeDeltaPartialTick(true));
     }
 
     private static Vector3f sunView(Minecraft client) {
         Vector3f world = sunWorld(client);
-        Camera camera = client.gameRenderer.getMainCamera();
-        Vector3f look = camera.getLookVector();
-        Vector3f up = camera.getUpVector();
-        Vector3f left = camera.getLeftVector();
+        Camera camera = client.gameRenderer.mainCamera();
+        Vector3fc look = camera.forwardVector();
+        Vector3fc up = camera.upVector();
+        Vector3fc left = camera.leftVector();
         Vector3f out = new Vector3f(-world.dot(left), world.dot(up), -world.dot(look));
         if (out.lengthSquared() < 1.0E-8F) {
             return world;
@@ -541,8 +547,8 @@ public final class PostPipeline {
         if (fog == FogType.WATER) {
             return new Vector3f(0.04F, 0.14F, 0.18F);
         }
-        int rgb = client.level.getSkyColor(client.gameRenderer.getMainCamera().getPosition(), 1.0F);
-        return new Vector3f(((rgb >> 16) & 255) / 255.0F, ((rgb >> 8) & 255) / 255.0F, (rgb & 255) / 255.0F);
+        return new Vector3f(client.gameRenderer.mainCamera().attributeProbe()
+            .getValue(EnvironmentAttributes.SKY_COLOR, client.getDeltaTracker().getGameTimeDeltaPartialTick(true)));
     }
 
     /**
@@ -557,20 +563,20 @@ public final class PostPipeline {
      * right (= -left), up, and back (= -look), plus the camera position.
      */
     private static Matrix4f invView(Camera camera) {
-        Vector3f look = camera.getLookVector();
-        Vector3f up = camera.getUpVector();
-        Vector3f left = camera.getLeftVector();
-        var position = camera.getPosition();
+        Vector3fc look = camera.forwardVector();
+        Vector3fc up = camera.upVector();
+        Vector3fc left = camera.leftVector();
+        var position = camera.position();
         Matrix4f matrix = new Matrix4f();
-        matrix.setColumn(0, new Vector4f(-left.x, -left.y, -left.z, 0.0F));
-        matrix.setColumn(1, new Vector4f(up.x, up.y, up.z, 0.0F));
-        matrix.setColumn(2, new Vector4f(-look.x, -look.y, -look.z, 0.0F));
+        matrix.setColumn(0, new Vector4f(-left.x(), -left.y(), -left.z(), 0.0F));
+        matrix.setColumn(1, new Vector4f(up.x(), up.y(), up.z(), 0.0F));
+        matrix.setColumn(2, new Vector4f(-look.x(), -look.y(), -look.z(), 0.0F));
         matrix.setColumn(3, new Vector4f((float) position.x, (float) position.y, (float) position.z, 1.0F));
         return matrix;
     }
 
-    private static String vecLine(Vector3f v) {
-        return String.format(java.util.Locale.ROOT, "%.4f,%.4f,%.4f", v.x, v.y, v.z);
+    private static String vecLine(Vector3fc v) {
+        return String.format(java.util.Locale.ROOT, "%.4f,%.4f,%.4f", v.x(), v.y(), v.z());
     }
 
     /** Where the crosshair actually lands, as ground truth for the reconstruction. */
@@ -580,7 +586,7 @@ public final class PostPipeline {
             return "none";
         }
         var l = hit.getLocation();
-        var cam = client.gameRenderer.getMainCamera().getPosition();
+        var cam = client.gameRenderer.mainCamera().position();
         return String.format(java.util.Locale.ROOT,
             "abs=%.3f,%.3f,%.3f rel=%.3f,%.3f,%.3f dist=%.3f",
             l.x, l.y, l.z, l.x - cam.x, l.y - cam.y, l.z - cam.z, l.distanceTo(cam));

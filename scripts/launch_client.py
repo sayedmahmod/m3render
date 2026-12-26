@@ -14,13 +14,21 @@ from minecraft_launcher_lib.command import get_minecraft_command
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_MINECRAFT_DIR = Path.home() / "Library/Application Support/minecraft"
-DEFAULT_INSTANCE = ROOT / "play-instance"
-VERSION = "fabric-loader-0.16.14-1.21.4"
+DEFAULT_INSTANCE = ROOT / "run/lab"
+DEFAULT_VERSION = "26.4.1"
+LOADER = "0.20.1"
+JAVA_HOME = Path("/Library/Java/JavaVirtualMachines/jdk-25.jdk/Contents/Home")
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--minecraft-dir", type=Path, default=DEFAULT_MINECRAFT_DIR)
+    parser.add_argument(
+        "--minecraft-dir",
+        type=Path,
+        default=Path(os.environ.get("M3RENDER_MINECRAFT_DIR", DEFAULT_MINECRAFT_DIR)),
+        help="game files with fabric-loader-%s installed (or set M3RENDER_MINECRAFT_DIR)" % LOADER,
+    )
+    parser.add_argument("--version", default=DEFAULT_VERSION, help="Minecraft version, default %(default)s")
     parser.add_argument("--instance", type=Path, default=DEFAULT_INSTANCE)
     parser.add_argument("--world", default="capture_ground")
     parser.add_argument("--width", default="1280")
@@ -31,15 +39,6 @@ def main() -> int:
         help="run without a window on screen and without a Dock icon (tests)",
     )
     args = parser.parse_args()
-
-    # The direct test client only needs the local game files.  In a restricted
-    # environment the shared .minecraft asset index may be missing or unwritable;
-    # use the workspace cache view prepared for this instance in that case.
-    cache_view = DEFAULT_INSTANCE / "minecraft-cache-view"
-    default_asset_index = args.minecraft_dir / "assets" / "indexes" / "19.json"
-    cached_asset_index = cache_view / "assets" / "indexes" / "19.json"
-    if args.minecraft_dir == DEFAULT_MINECRAFT_DIR and not default_asset_index.is_file() and cached_asset_index.is_file():
-        args.minecraft_dir = cache_view
 
     mod_jar = args.instance / "mods" / "m3render.jar"
     if not mod_jar.is_file():
@@ -67,19 +66,16 @@ def main() -> int:
             # Chunk loading fills the heap fast. G1 stops the game for 90 to
             # 130 ms at a time to clean up; ZGC does it alongside the game.
             "-XX:+UseZGC",
-            "-XX:+ZGenerational",
             "-XstartOnFirstThread",
             f"-Djna.tmpdir={jna_tmp}",
         ],
     }
     if args.hidden:
         options["jvmArguments"].append("-Dm3render.hidden=true")
-    # Use the installed Temurin runtime and HiDPI setting used by the local
-    # capture launcher, for consistent LWJGL window sizing on macOS.
-    java_home = Path("/Library/Java/JavaVirtualMachines/temurin-21.jdk/Contents/Home")
-    if (java_home / "bin" / "java").is_file():
-        options["executablePath"] = str(java_home / "bin" / "java")
-    command = get_minecraft_command(VERSION, args.minecraft_dir, options)
+        # No error dialogs from the loader either.
+        options["jvmArguments"].append("-Djava.awt.headless=true")
+    options["executablePath"] = str(JAVA_HOME / "bin" / "java")
+    command = get_minecraft_command(f"fabric-loader-{LOADER}-{args.version}", args.minecraft_dir, options)
     # minecraft_launcher_lib appends its own defaults after custom JVM args.
     # Those point into the shared .minecraft version directory, which may be
     # read-only when this client is launched directly from a sandboxed workspace.
@@ -91,11 +87,10 @@ def main() -> int:
                 break
 
     env = os.environ.copy()
-    if (java_home / "bin" / "java").is_file():
-        env["JAVA_HOME"] = str(java_home)
-    env["JAVA_TOOL_OPTIONS"] = (
-        env.get("JAVA_TOOL_OPTIONS", "") + " -Dorg.lwjgl.glfw.macos.hidpi=false"
-    ).strip()
+    env["JAVA_HOME"] = str(JAVA_HOME)
+    if args.hidden:
+        # SDL reads its hints from the environment too, before any mod runs.
+        env["SDL_MAC_BACKGROUND_APP"] = "1"
 
     log_path = args.instance / "m3render-live-test.log"
     log = log_path.open("ab", buffering=0)

@@ -1,16 +1,16 @@
 package m3render.mixin;
 
-import java.util.List;
-
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
+import com.llamalad7.mixinextras.sugar.Local;
+
+import m3render.M3RenderMod;
 import m3render.M3Settings;
-import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.WeatherEffectRenderer;
-import net.minecraft.world.phys.Vec3;
+import net.minecraft.client.renderer.state.level.WeatherRenderState;
 
 /**
  * Drops vanilla's rain streaks while the Metal pass draws its own drops.
@@ -21,21 +21,10 @@ import net.minecraft.world.phys.Vec3;
  */
 @Mixin(WeatherEffectRenderer.class)
 public class WeatherEffectRendererMixin {
-    @Inject(
-        method = "render(Lnet/minecraft/client/renderer/MultiBufferSource;Lnet/minecraft/world/phys/Vec3;IFLjava/util/List;Ljava/util/List;)V",
-        at = @At("HEAD")
-    )
-    private void m3render$hideRain(
-        MultiBufferSource buffers,
-        Vec3 camera,
-        int radius,
-        float rainLevel,
-        List<?> rain,
-        List<?> snow,
-        CallbackInfo info
-    ) {
-        if (M3Settings.enabled && M3Settings.relight && !M3Settings.vanillaRain) {
-            rain.clear();
+    @Inject(method = "extractRenderState", at = @At("RETURN"))
+    private void m3render$hideRain(CallbackInfo info, @Local(argsOnly = true) WeatherRenderState state) {
+        if (M3RenderMod.active() && M3Settings.relight && !M3Settings.vanillaRain) {
+            state.rainColumns.clear();
         }
     }
 }

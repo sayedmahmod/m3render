@@ -3,32 +3,33 @@ package m3render;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Predicate;
-import java.util.function.Supplier;
+
+import org.joml.Vector3fc;
 
 import net.fabricmc.fabric.api.client.model.loading.v1.ModelLoadingPlugin;
-import net.fabricmc.fabric.api.renderer.v1.Renderer;
-import net.fabricmc.fabric.api.renderer.v1.material.RenderMaterial;
-import net.fabricmc.fabric.api.renderer.v1.mesh.MutableQuadView;
-import net.fabricmc.fabric.api.renderer.v1.mesh.QuadEmitter;
+import net.fabricmc.fabric.api.client.model.loading.v1.wrapper.WrapperBlockStateModel;
+import net.fabricmc.fabric.api.client.renderer.v1.mesh.QuadEmitter;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.model.geom.builders.UVPair;
 import net.minecraft.client.multiplayer.ClientLevel;
-import net.minecraft.client.renderer.block.model.BakedQuad;
+import net.minecraft.client.renderer.block.BlockAndTintGetter;
+import net.minecraft.client.renderer.block.dispatch.BlockStateModel;
+import net.minecraft.client.renderer.block.dispatch.BlockStateModelPart;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
-import net.minecraft.client.resources.model.BakedModel;
-import net.minecraft.client.resources.model.DelegateBakedModel;
+import net.minecraft.client.resources.model.geometry.BakedQuad;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.SectionPos;
 import net.minecraft.core.registries.BuiltInRegistries;
-import net.minecraft.resources.ResourceLocation;
+import net.minecraft.resources.Identifier;
 import net.minecraft.util.RandomSource;
-import net.minecraft.world.level.BlockAndTintGetter;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
@@ -193,7 +194,6 @@ public final class BlockRelief {
     private static final Map<String, byte[]> MAPS = new ConcurrentHashMap<>();
     private static final byte[] NO_MAP = new byte[0];
     private static volatile Tuning tuning = Tuning.current();
-    private static RenderMaterial standard;
     private static volatile Reach reach = new Reach(0.0, 0.0, 0.0, 0.0F);
     /** Sections with blocks that can be carved, and the reach their mesh was built for. */
     private static final Map<Long, Reach> SECTIONS = new ConcurrentHashMap<>();
@@ -207,7 +207,7 @@ public final class BlockRelief {
 
     public static void register() {
         for (Block block : BuiltInRegistries.BLOCK) {
-            ResourceLocation id = BuiltInRegistries.BLOCK.getKey(block);
+            Identifier id = BuiltInRegistries.BLOCK.getKey(block);
             if ("minecraft".equals(id.getNamespace())) {
                 Profile p = profileOf(id.getPath());
                 if (p != null) {
@@ -215,10 +215,8 @@ public final class BlockRelief {
                 }
             }
         }
-        Map<ResourceLocation, Profile> byId = new HashMap<>();
-        PROFILES.forEach((block, p) -> byId.put(BuiltInRegistries.BLOCK.getKey(block), p));
         ModelLoadingPlugin.register(ctx -> ctx.modifyBlockModelAfterBake().register((model, context) -> {
-            Profile p = byId.get(context.id().id());
+            Profile p = PROFILES.get(context.state().getBlock());
             return p == null ? model : Model.wrap(model, p);
         }));
     }
@@ -276,12 +274,12 @@ public final class BlockRelief {
     public static void tick(Minecraft client) {
         followCamera(client);
         Tuning want = Tuning.current();
-        if (want.equals(tuning) || client.screen instanceof M3ShaderOptionsScreen) {
+        if (want.equals(tuning) || client.gui.screen() instanceof M3ShaderOptionsScreen) {
             return;
         }
         tuning = want;
         if (client.level != null) {
-            client.levelRenderer.allChanged();
+            client.levelExtractor.allChanged();
         }
     }
 
@@ -292,7 +290,7 @@ public final class BlockRelief {
             SECTIONS.clear();
             REBUILDS.clear();
         }
-        if (client.level == null || client.player == null || client.screen instanceof M3ShaderOptionsScreen) {
+        if (client.level == null || client.player == null || client.gui.screen() instanceof M3ShaderOptionsScreen) {
             return;
         }
         Vec3 eye = client.player.getEyePosition();
@@ -325,7 +323,7 @@ public final class BlockRelief {
         }
         for (int i = 0; i < REBUILDS_PER_TICK && !REBUILDS.isEmpty(); i++) {
             long section = REBUILDS.poll();
-            client.levelRenderer.setSectionDirty(SectionPos.x(section), SectionPos.y(section), SectionPos.z(section));
+            client.levelExtractor.setSectionDirty(SectionPos.x(section), SectionPos.y(section), SectionPos.z(section));
         }
     }
 
@@ -421,17 +419,8 @@ public final class BlockRelief {
         return x * x * (3.0 - 2.0 * x);
     }
 
-    private static RenderMaterial standard() {
-        RenderMaterial m = standard;
-        if (m == null) {
-            m = Renderer.get().materialFinder().find();
-            standard = m;
-        }
-        return m;
-    }
-
     private static Model reliefModel(BlockState state) {
-        return Minecraft.getInstance().getBlockRenderer().getBlockModel(state) instanceof Model m ? m : null;
+        return Minecraft.getInstance().getModelManager().getBlockStateModelSet().get(state) instanceof Model m ? m : null;
     }
 
     /** One quad of a block model, read back from its vertex data. */
@@ -444,18 +433,17 @@ public final class BlockRelief {
 
         Face(BakedQuad quad, Profile profile) {
             this.quad = quad;
-            this.dir = quad.getDirection();
-            int[] v = quad.getVertices();
-            int stride = v.length / 4;
-            TextureAtlasSprite s = quad.getSprite();
+            this.dir = quad.direction();
+            TextureAtlasSprite s = quad.materialInfo().sprite();
             float du = s.getU1() - s.getU0();
             float dv = s.getV1() - s.getV0();
             for (int k = 0; k < 4; k++) {
+                Vector3fc corner = quad.position(k);
                 for (int a = 0; a < 3; a++) {
-                    pos[k * 3 + a] = snap(Float.intBitsToFloat(v[k * stride + a]));
+                    pos[k * 3 + a] = snap(corner.get(a));
                 }
-                uv[k * 2] = (Float.intBitsToFloat(v[k * stride + 4]) - s.getU0()) / du;
-                uv[k * 2 + 1] = (Float.intBitsToFloat(v[k * stride + 5]) - s.getV0()) / dv;
+                uv[k * 2] = (UVPair.unpackU(quad.packedUV(k)) - s.getU0()) / du;
+                uv[k * 2 + 1] = (UVPair.unpackV(quad.packedUV(k)) - s.getV0()) / dv;
             }
             this.map = profile.dunes ? null : mapFor(profile, s);
         }
@@ -539,7 +527,25 @@ public final class BlockRelief {
         return Math.round(x * 4096.0F) / 4096.0F;
     }
 
-    private static final class Model extends DelegateBakedModel {
+    /** The quads of all parts of a block model that belong to one side, or to none (null). */
+    private static List<BakedQuad> quads(List<BlockStateModelPart> parts, Direction side) {
+        if (parts.size() == 1) {
+            return parts.get(0).getQuads(side);
+        }
+        List<BakedQuad> all = new ArrayList<>();
+        for (BlockStateModelPart part : parts) {
+            all.addAll(part.getQuads(side));
+        }
+        return all;
+    }
+
+    private static List<BlockStateModelPart> parts(BlockStateModel model, RandomSource random) {
+        List<BlockStateModelPart> parts = new ArrayList<>();
+        model.collectParts(random, parts);
+        return parts;
+    }
+
+    private static final class Model extends WrapperBlockStateModel {
         private final Profile profile;
         /** Blocks with equal keys continue each other's relief. */
         private final String family;
@@ -550,22 +556,22 @@ public final class BlockRelief {
         /** Turned or mirrored at random per block, like the dirt path: neighbours do not share a height. */
         private boolean turned;
 
-        private Model(BakedModel parent, Profile profile, String family) {
+        private Model(BlockStateModel parent, Profile profile, String family) {
             super(parent);
             this.profile = profile;
             this.family = family;
         }
 
         /** Wraps a plain cube-like model, or returns it unchanged. */
-        static BakedModel wrap(BakedModel parent, Profile profile) {
-            RandomSource random = RandomSource.create(42L);
+        static BlockStateModel wrap(BlockStateModel parent, Profile profile) {
+            List<BlockStateModelPart> parts = parts(parent, RandomSource.create(42L));
             Face[] faces = new Face[6];
             boolean[] culled = new boolean[6];
             boolean turned = false;
             StringBuilder key = new StringBuilder(profile.name());
             for (Direction d : DIRS) {
-                List<BakedQuad> quads = parent.getQuads(null, d, random);
-                if (quads.size() > 1 || (quads.size() == 1 && quads.get(0).getDirection() != d)) {
+                List<BakedQuad> quads = quads(parts, d);
+                if (quads.size() > 1 || (quads.size() == 1 && quads.get(0).direction() != d)) {
                     return parent;
                 }
                 if (quads.size() == 1) {
@@ -573,8 +579,8 @@ public final class BlockRelief {
                     culled[d.ordinal()] = true;
                 }
             }
-            for (BakedQuad q : parent.getQuads(null, null, random)) {
-                int i = q.getDirection().ordinal();
+            for (BakedQuad q : quads(parts, null)) {
+                int i = q.direction().ordinal();
                 if (faces[i] != null) {
                     return parent;
                 }
@@ -583,7 +589,7 @@ public final class BlockRelief {
             float[] plane = new float[6];
             boolean[] carve = new boolean[6];
             for (long seed = 1L; seed <= 24L && !turned && !profile.dunes; seed++) {
-                Face[] other = faces(parent, profile, null, seed);
+                Face[] other = faces(parent, profile, seed);
                 for (int i = 0; i < 6; i++) {
                     turned |= other[i] != null && faces[i] != null && !Arrays.equals(other[i].uv, faces[i].uv);
                 }
@@ -596,7 +602,7 @@ public final class BlockRelief {
                 carve[i] = f != null && profile.carves(d) && f.fullRect() && (profile.dunes || f.map != null);
                 if (f != null && !profile.shared && !turned) {
                     // Per texture relief: only the same texture in the same orientation continues.
-                    key.append('|').append(f.quad.getSprite().contents().name());
+                    key.append('|').append(f.quad.materialInfo().sprite().contents().name());
                     for (float c : f.uv) {
                         key.append(',').append(Math.round(c * 16.0F));
                     }
@@ -604,7 +610,7 @@ public final class BlockRelief {
             }
             if (turned && !profile.shared) {
                 for (Face f : faces) {
-                    key.append('|').append(f == null ? "" : f.quad.getSprite().contents().name());
+                    key.append('|').append(f == null ? "" : f.quad.materialInfo().sprite().contents().name());
                 }
             }
             Model m = new Model(parent, profile, key.toString());
@@ -616,23 +622,24 @@ public final class BlockRelief {
         }
 
         Face[] facesAt(BlockState state, BlockPos pos) {
-            return faces(parent, profile, state, state.getSeed(pos));
+            return faces(wrapped, profile, state.getSeed(pos));
         }
 
-        /** The faces a block shows for a random seed; every query starts from the seed, as the renderer's does. */
-        static Face[] faces(BakedModel parent, Profile profile, BlockState state, long seed) {
+        /** The faces a block shows for a random seed. */
+        static Face[] faces(BlockStateModel parent, Profile profile, long seed) {
+            return faces(parts(parent, RandomSource.create(seed)), profile);
+        }
+
+        static Face[] faces(List<BlockStateModelPart> parts, Profile profile) {
             Face[] faces = new Face[6];
-            RandomSource random = RandomSource.create(seed);
             for (Direction d : DIRS) {
-                random.setSeed(seed);
-                List<BakedQuad> quads = parent.getQuads(state, d, random);
+                List<BakedQuad> quads = quads(parts, d);
                 if (quads.size() == 1) {
                     faces[d.ordinal()] = new Face(quads.get(0), profile);
                 }
             }
-            random.setSeed(seed);
-            for (BakedQuad q : parent.getQuads(state, null, random)) {
-                faces[q.getDirection().ordinal()] = new Face(q, profile);
+            for (BakedQuad q : quads(parts, null)) {
+                faces[q.direction().ordinal()] = new Face(q, profile);
             }
             return faces;
         }
@@ -641,17 +648,18 @@ public final class BlockRelief {
             return other != null && other.family.equals(family);
         }
 
+        /** The mesh depends on the world position and the neighbours, so no two blocks can share it. */
         @Override
-        public boolean isVanillaAdapter() {
-            return false;
+        public Object createGeometryKey(BlockAndTintGetter level, BlockPos pos, BlockState state, RandomSource random) {
+            return null;
         }
 
         @Override
-        public void emitBlockQuads(QuadEmitter emitter, BlockAndTintGetter level, BlockState state, BlockPos pos,
-                                   Supplier<RandomSource> random, Predicate<Direction> cullTest) {
+        public void emitQuads(QuadEmitter emitter, BlockAndTintGetter level, BlockPos pos, BlockState state,
+                              RandomSource random, Predicate<Direction> cullTest) {
             Tuning t = tuning;
             if (profile.depth(t) <= 0.0F) {
-                parent.emitBlockQuads(emitter, level, state, pos, random, cullTest);
+                wrapped.emitQuads(emitter, level, pos, state, random, cullTest);
                 return;
             }
             boolean shown = false;
@@ -661,19 +669,10 @@ public final class BlockRelief {
             Reach reach = shown ? reachFor(pos) : null;
             boolean near = shown && reach.carvedAt(pos);
             if (!shown || (!near && !profile.dunes)) {
-                parent.emitBlockQuads(emitter, level, state, pos, random, cullTest);
+                wrapped.emitQuads(emitter, level, pos, state, random, cullTest);
                 return;
             }
-            Face[] faces = new Face[6];
-            for (Direction d : DIRS) {
-                List<BakedQuad> quads = parent.getQuads(state, d, random.get());
-                if (quads.size() == 1) {
-                    faces[d.ordinal()] = new Face(quads.get(0), profile);
-                }
-            }
-            for (BakedQuad q : parent.getQuads(state, null, random.get())) {
-                faces[q.getDirection().ordinal()] = new Face(q, profile);
-            }
+            Face[] faces = faces(parts(wrapped, random), profile);
             Mesher m = new Mesher(this, t, reach, near, emitter, level, state, pos, faces);
             for (Direction d : DIRS) {
                 int i = d.ordinal();
@@ -684,7 +683,8 @@ public final class BlockRelief {
                 if (carve[i] && (profile.dunes || f.map != null)) {
                     m.face(f);
                 } else {
-                    emitter.fromVanilla(f.quad, standard(), culled[i] ? d : null);
+                    emitter.fromBakedQuad(f.quad);
+                    emitter.cullFace(culled[i] ? d : null);
                     emitter.emit();
                 }
             }
@@ -754,8 +754,16 @@ public final class BlockRelief {
                     tex[(j * (n + 1) + i) * 2 + 1] = uv[1];
                 }
             }
-            TextureAtlasSprite sprite = f.quad.getSprite();
-            int tint = f.quad.getTintIndex();
+            TextureAtlasSprite sprite = f.quad.materialInfo().sprite();
+            // The grid textures are 0..1 over the sprite; the mesh wants the atlas.
+            float u0 = sprite.getU0();
+            float v0 = sprite.getV0();
+            float du = sprite.getU1() - u0;
+            float dv = sprite.getV1() - v0;
+            for (int k = 0; k < tex.length; k += 2) {
+                tex[k] = u0 + tex[k] * du;
+                tex[k + 1] = v0 + tex[k + 1] * dv;
+            }
             // Boards and bricks are flat or evenly sloped over most lines of
             // the grid; those lines go, across the whole face so that no edge
             // ends in the middle of another.
@@ -765,12 +773,12 @@ public final class BlockRelief {
                 int j0 = rows[b];
                 int j1 = rows[b + 1];
                 for (int a = 0; a + 1 < cols.length; a++) {
+                    // Layer, atlas, tint and light of the original face.
+                    emitter.fromBakedQuad(f.quad);
                     vertex(0, grid, tex, n, cols[a], j0);
                     vertex(1, grid, tex, n, cols[a + 1], j0);
                     vertex(2, grid, tex, n, cols[a + 1], j1);
                     vertex(3, grid, tex, n, cols[a], j1);
-                    emitter.spriteBake(sprite, MutableQuadView.BAKE_NORMALIZED);
-                    emitter.tintIndex(tint);
                     emitter.nominalFace(f.dir);
                     emitter.cullFace(null);
                     emitter.emit();

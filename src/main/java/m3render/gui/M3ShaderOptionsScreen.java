@@ -12,10 +12,11 @@ import m3render.ExplosionFx;
 import m3render.M3Settings;
 import m3render.WaterMap;
 import m3render.WaterOptics;
-import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.network.chat.Component;
 
 /**
@@ -27,7 +28,7 @@ import net.minecraft.network.chat.Component;
  * rather than against a darkened copy of it. Tabs group the panel by what is
  * being graded, and each tab scrolls on its own.
  */
-public class M3ShaderOptionsScreen extends Screen {
+public class M3ShaderOptionsScreen extends PanelScreen {
     private static final int PANEL_W = 218;
     private static final int ROW_H = 16;
     private static final int GAP = 3;
@@ -97,7 +98,7 @@ public class M3ShaderOptionsScreen extends Screen {
     /** Opens the menu on the given tab; the shader lab uses it for screenshots. */
     public static void openTab(net.minecraft.client.Minecraft client, int tab) {
         activeTab = tab;
-        client.setScreen(new M3ShaderOptionsScreen(null));
+        client.gui.setScreen(new M3ShaderOptionsScreen(null));
     }
 
     public static int tabCount() {
@@ -635,7 +636,7 @@ public class M3ShaderOptionsScreen extends Screen {
             int y = top + contentBaseY.get(i) - scroll;
             widget.setY(y);
             boolean visible = y + widget.getHeight() > top && y < bottom;
-            widget.visible = visible;
+            show(widget, visible);
             widget.active = visible;
         }
     }
@@ -658,31 +659,28 @@ public class M3ShaderOptionsScreen extends Screen {
     }
 
     @Override
-    public boolean mouseClicked(double mouseX, double mouseY, int button) {
-        if (mouseX >= PANEL_W) {
+    public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
+        if (event.x() >= PANEL_W) {
             // The world half is a monitor, not a control surface.
             this.setFocused(null);
             return false;
         }
-        return super.mouseClicked(mouseX, mouseY, button);
+        return super.mouseClicked(event, doubleClick);
     }
 
     // ------------------------------------------------------------------ render
 
     @Override
-    public void render(GuiGraphics graphics, int mouseX, int mouseY, float delta) {
-        // Background first: on the title screen it blurs, and it must not blur
-        // the panel drawn over it.
-        this.renderBackground(graphics, mouseX, mouseY, delta);
+    void draw(GuiGraphicsExtractor graphics) {
         graphics.fill(0, 0, PANEL_W, this.height, BG);
         graphics.fill(PANEL_W, 0, PANEL_W + 1, this.height, EDGE);
 
-        graphics.drawString(this.font, "M3 METAL", PAD, 10, TEXT, false);
-        graphics.drawString(this.font, "Apple Silicon compute", PAD, 21, DIM, false);
+        graphics.text(this.font, "M3 METAL", PAD, 10, TEXT, false);
+        graphics.text(this.font, "Apple Silicon compute", PAD, 21, DIM, false);
         String profile = M3Settings.enabled ? M3Settings.profile : "OFF";
-        graphics.drawString(this.font, profile, PANEL_W - PAD - this.font.width(profile), 10, SECTION, false);
+        graphics.text(this.font, profile, PANEL_W - PAD - this.font.width(profile), 10, SECTION, false);
         String fpsText = this.minecraft.getFps() + " fps";
-        graphics.drawString(this.font, fpsText, PANEL_W - PAD - this.font.width(fpsText), 21, DIM, false);
+        graphics.text(this.font, fpsText, PANEL_W - PAD - this.font.width(fpsText), 21, DIM, false);
         graphics.fill(PAD, 33, PANEL_W - PAD, 34, EDGE);
 
         int top = viewTop();
@@ -695,9 +693,9 @@ public class M3ShaderOptionsScreen extends Screen {
                 continue;
             }
             if (text.startsWith(" ")) {
-                graphics.drawString(this.font, text.substring(1), PAD, y, DIM, false);
+                graphics.text(this.font, text.substring(1), PAD, y, DIM, false);
             } else {
-                graphics.drawString(this.font, text.toUpperCase(Locale.ROOT), PAD, y, SECTION, false);
+                graphics.text(this.font, text.toUpperCase(Locale.ROOT), PAD, y, SECTION, false);
             }
         }
         if (swatchBaseY >= 0) {
@@ -715,7 +713,7 @@ public class M3ShaderOptionsScreen extends Screen {
         // Only the scrolling rows go through the scissor. The tabs and footer
         // sit outside the view and would be clipped away with them.
         for (AbstractWidget widget : content) {
-            widget.render(graphics, mouseX, mouseY, delta);
+            drawWidget(graphics, widget);
         }
         graphics.disableScissor();
 
@@ -728,7 +726,7 @@ public class M3ShaderOptionsScreen extends Screen {
         }
         graphics.fill(PAD, this.height - FOOTER_H, PANEL_W - PAD, this.height - FOOTER_H + 1, EDGE);
         for (AbstractWidget widget : chrome) {
-            widget.render(graphics, mouseX, mouseY, delta);
+            drawWidget(graphics, widget);
         }
     }
 
@@ -751,18 +749,16 @@ public class M3ShaderOptionsScreen extends Screen {
     }
 
     @Override
-    public void renderBackground(GuiGraphics graphics, int mouseX, int mouseY, float delta) {
+    boolean background() {
         // Deliberately nothing over the world: the panel is opaque on its own,
         // and a dimmed world cannot be graded.
-        if (this.minecraft.level == null) {
-            super.renderBackground(graphics, mouseX, mouseY, delta);
-        }
+        return this.minecraft.level == null;
     }
 
     @Override
     public void onClose() {
         M3Settings.save();
-        this.minecraft.setScreen(this.parent);
+        this.minecraft.gui.setScreen(this.parent);
     }
 
     @Override

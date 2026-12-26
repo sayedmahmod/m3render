@@ -7,6 +7,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 import com.mojang.blaze3d.systems.RenderSystem;
 
+import m3render.Compat;
 import m3render.ExplosionFx;
 import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.network.protocol.game.ClientboundExplodePacket;
@@ -23,6 +24,9 @@ public class ClientPacketListenerMixin {
             return;
         }
         var center = packet.center();
-        ExplosionFx.onExplosion(packet.explosionParticle(), center.x, center.y, center.z);
+        var particle = Compat.explosionParticle(packet);
+        if (particle != null) {
+            ExplosionFx.onExplosion(particle, center.x, center.y, center.z);
+        }
     }
 }

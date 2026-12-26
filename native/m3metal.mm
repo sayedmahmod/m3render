@@ -1,17 +1,10 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
-#import <IOSurface/IOSurface.h>
-#import <CoreVideo/CoreVideo.h>
-#import <OpenGL/OpenGL.h>
-#import <OpenGL/gl3.h>
-#import <OpenGL/CGLIOSurface.h>
 #import <jni.h>
 #include <string.h>
 #include <stdlib.h>
 #include <os/lock.h>
 #include <atomic>
-
-#define GL_SILENCE_DEPRECATION 1
 
 typedef struct {
     float invSize[2];
@@ -218,20 +211,13 @@ static double gGpuMsPeak;
 static int gGpuFrames;
 // Frame timings come in on Metal's completion thread.
 static os_unfair_lock gGpuStatsLock = OS_UNFAIR_LOCK_INIT;
-// The last frame's command buffer. nProcess waits for it before it sends in the
-// next one, so at most one frame of Metal work is queued.
-static id<MTLCommandBuffer> gInFlight;
-// Lab switch: the old fully serial hand-off (glFinish, waitUntilCompleted).
-static bool gStrictSync;
-
-static void waitForGpu() {
-    if (gInFlight) {
-        [gInFlight waitUntilCompleted];
-        gInFlight = nil;
-    }
-}
+// Why the last failed command buffer failed; also written on that thread.
+static NSString *gCommandError;
 static id<MTLDevice> gDevice;
 static id<MTLCommandQueue> gQueue;
+// The timeline semaphore the game's Vulkan queue and this one take turns with.
+static id<MTLSharedEvent> gTurn;
+static id<MTLComputePipelineState> gDepthCopyPass;
 static id<MTLLibrary> gLibrary;
 static id<MTLComputePipelineState> gExtract;
 static id<MTLComputePipelineState> gBlurH;
@@ -261,17 +247,14 @@ static id<MTLTexture> gProbeFB;
 static id<MTLTexture> gBehindProbeA;
 static id<MTLTexture> gBehindProbeB;
 static id<MTLTexture> gBehindTex;
-static IOSurfaceRef gInSurface;
-static IOSurfaceRef gOutSurface;
-static IOSurfaceRef gDepthSurface;
+// The game's own colour texture, or a copy of it while a dump runs the frame
+// again and again.
 static id<MTLTexture> gInTex;
+static id<MTLTexture> gInCopy;
 static id<MTLTexture> gOutTex;
+// Depths are kept as plain floats, 0 near and 1 far (depthCopy).
 static id<MTLTexture> gDepthTex;
-static IOSurfaceRef gShadowSurface;
 static id<MTLTexture> gShadowTex;
-static GLuint gShadowGlTex;
-static GLuint gShadowFbo;
-static int gShadowSize;
 static id<MTLTexture> gVoxelTex;
 static id<MTLTexture> gPlantTex;
 static id<MTLTexture> gAtlasTex;
@@ -317,16 +300,10 @@ static NSArray<id<MTLTexture>> *gOceanHeightLevels;
 static bool gOceanFresh = true;
 static bool gOceanHasSpectrum;
 static float gOceanLastTime = -1.0f;
-static IOSurfaceRef gOpaqueSurface;
-static IOSurfaceRef gOpaqueDepthSurface;
 static id<MTLTexture> gOpaqueTex;
 static id<MTLTexture> gOpaqueDepthTex;
-static GLuint gOpaqueGlTex;
-static GLuint gOpaqueFbo;
-static GLuint gOpaqueDepthGlTex;
-static GLuint gOpaqueDepthFbo;
-static bool gOpaqueCaptured;
 static bool gOpaqueThisFrame;
+static bool gShadowThisFrame;
 static id<MTLTexture> gLitTex;
 // How far each tile of gLitTex can see before the raised sea (seaBeam).
 static id<MTLTexture> gSeaBeam;
@@ -399,316 +376,11 @@ static bool gCloudPictureKnown;
 static id<MTLTexture> gRayTex;
 static id<MTLTexture> gBloomA;
 static id<MTLTexture> gBloomB;
-static GLuint gInGlTex;
-static GLuint gOutGlTex;
-static GLuint gDepthGlTex;
-static GLuint gInFbo;
-static GLuint gOutFbo;
-static GLuint gDepthFbo;
-static GLuint gDepthProg;
-static GLuint gColorProg;
-// Colour and packed depth in one draw: two targets, one render pass.
-static GLuint gPairProg;
-static GLint gPairColorLoc;
-static GLint gPairDepthLoc;
-static GLuint gInPairFbo;
-static GLuint gOpaquePairFbo;
-static GLuint gDepthVao;
-static GLint gDepthLoc;
-static GLint gColorLoc;
-static GLuint gDepthCopyTex;
-static GLuint gDepthCopyFbo;
 static int gWidth;
 static int gHeight;
-static float *gDepthScratch;
-static int gDepthScratchCount;
-
-static void probeSurface(IOSurfaceRef surface, int x, int y, unsigned char *out) {
-    out[0] = 0;
-    out[1] = 0;
-    out[2] = 0;
-    out[3] = 0;
-    if (!surface) {
-        return;
-    }
-    IOSurfaceLock(surface, kIOSurfaceLockReadOnly, NULL);
-    unsigned char *base = (unsigned char *)IOSurfaceGetBaseAddress(surface);
-    size_t bpr = IOSurfaceGetBytesPerRow(surface);
-    if (base) {
-        unsigned char *px = base + (size_t)y * bpr + (size_t)x * 4;
-        out[0] = px[2];
-        out[1] = px[1];
-        out[2] = px[0];
-        out[3] = px[3];
-    }
-    IOSurfaceUnlock(surface, kIOSurfaceLockReadOnly, NULL);
-}
-
-static unsigned surfaceMax(IOSurfaceRef surface, int w, int h) {
-    if (!surface || w <= 1 || h <= 1) {
-        return 0;
-    }
-    unsigned best = 0;
-    IOSurfaceLock(surface, kIOSurfaceLockReadOnly, NULL);
-    unsigned char *base = (unsigned char *)IOSurfaceGetBaseAddress(surface);
-    size_t bpr = IOSurfaceGetBytesPerRow(surface);
-    if (base) {
-        for (int gy = 0; gy < 9; gy++) {
-            for (int gx = 0; gx < 9; gx++) {
-                int x = gx * (w - 1) / 8;
-                int y = gy * (h - 1) / 8;
-                unsigned char *px = base + (size_t)y * bpr + (size_t)x * 4;
-                unsigned v = px[0] > px[1] ? px[0] : px[1];
-                if (px[2] > v) {
-                    v = px[2];
-                }
-                if (v > best) {
-                    best = v;
-                }
-            }
-        }
-    }
-    IOSurfaceUnlock(surface, kIOSurfaceLockReadOnly, NULL);
-    return best;
-}
-
-static unsigned glMaxOfFbo(GLuint fbo, int w, int h) {
-    if (!fbo || w <= 1 || h <= 1) {
-        return 0;
-    }
-    GLint prevRead = 0;
-    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &prevRead);
-    glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo);
-    unsigned best = 0;
-    for (int gy = 0; gy < 5; gy++) {
-        for (int gx = 0; gx < 5; gx++) {
-            unsigned char px[4] = {0, 0, 0, 0};
-            glReadPixels(gx * (w - 1) / 4, gy * (h - 1) / 4, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
-            unsigned v = px[0] > px[1] ? px[0] : px[1];
-            if (px[2] > v) {
-                v = px[2];
-            }
-            if (v > best) {
-                best = v;
-            }
-        }
-    }
-    glBindFramebuffer(GL_READ_FRAMEBUFFER, prevRead);
-    return best;
-}
 
 static void setError(NSString *message) {
     gError = message;
-}
-
-static void deleteGl(GLuint *tex, GLuint *fbo) {
-    if (*fbo) {
-        glDeleteFramebuffers(1, fbo);
-        *fbo = 0;
-    }
-    if (*tex) {
-        glDeleteTextures(1, tex);
-        *tex = 0;
-    }
-}
-
-static GLuint compileShader(GLenum type, const char *src) {
-    GLuint sh = glCreateShader(type);
-    glShaderSource(sh, 1, &src, nullptr);
-    glCompileShader(sh);
-    GLint ok = 0;
-    glGetShaderiv(sh, GL_COMPILE_STATUS, &ok);
-    if (!ok) {
-        char log[512];
-        glGetShaderInfoLog(sh, 512, nullptr, log);
-        setError([NSString stringWithUTF8String:log]);
-        glDeleteShader(sh);
-        return 0;
-    }
-    return sh;
-}
-
-static bool compileDepthProgram() {
-    const char *vert =
-        "#version 410 core\n"
-        "void main(){\n"
-        "  vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);\n"
-        "  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);\n"
-        "}\n";
-    const char *frag =
-        "#version 410 core\n"
-        "uniform sampler2D uDepth;\n"
-        "out vec4 fragColor;\n"
-        "void main(){\n"
-        "  float z = texelFetch(uDepth, ivec2(gl_FragCoord.xy), 0).r;\n"
-        "  z = min(z, 0.99999994);\n"
-        "  vec3 enc = fract(z * vec3(1.0, 255.0, 65025.0));\n"
-        "  enc -= enc.yzz * vec3(1.0 / 255.0, 1.0 / 255.0, 0.0);\n"
-        "  fragColor = vec4(enc, 1.0);\n"
-        "}\n";
-    GLuint vs = compileShader(GL_VERTEX_SHADER, vert);
-    GLuint fs = compileShader(GL_FRAGMENT_SHADER, frag);
-    if (!vs || !fs) {
-        return false;
-    }
-    gDepthProg = glCreateProgram();
-    glAttachShader(gDepthProg, vs);
-    glAttachShader(gDepthProg, fs);
-    glLinkProgram(gDepthProg);
-    glDeleteShader(vs);
-    glDeleteShader(fs);
-    GLint ok = 0;
-    glGetProgramiv(gDepthProg, GL_LINK_STATUS, &ok);
-    if (!ok) {
-        setError(@"depth pack link failed");
-        return false;
-    }
-    gDepthLoc = glGetUniformLocation(gDepthProg, "uDepth");
-    glGenVertexArrays(1, &gDepthVao);
-    const char *cvert =
-        "#version 410 core\n"
-        "void main(){\n"
-        "  vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);\n"
-        "  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);\n"
-        "}\n";
-    const char *cfrag =
-        "#version 410 core\n"
-        "uniform sampler2D uColor;\n"
-        "out vec4 fragColor;\n"
-        "void main(){\n"
-        "  fragColor = texelFetch(uColor, ivec2(gl_FragCoord.xy), 0);\n"
-        "}\n";
-    GLuint cvs = compileShader(GL_VERTEX_SHADER, cvert);
-    GLuint cfs = compileShader(GL_FRAGMENT_SHADER, cfrag);
-    if (!cvs || !cfs) {
-        return false;
-    }
-    gColorProg = glCreateProgram();
-    glAttachShader(gColorProg, cvs);
-    glAttachShader(gColorProg, cfs);
-    glLinkProgram(gColorProg);
-    glDeleteShader(cvs);
-    glDeleteShader(cfs);
-    glGetProgramiv(gColorProg, GL_LINK_STATUS, &ok);
-    if (!ok) {
-        setError(@"color copy link failed");
-        return false;
-    }
-    gColorLoc = glGetUniformLocation(gColorProg, "uColor");
-    const char *pfrag =
-        "#version 410 core\n"
-        "uniform sampler2D uColor;\n"
-        "uniform sampler2D uDepth;\n"
-        "layout(location = 0) out vec4 outColor;\n"
-        "layout(location = 1) out vec4 outDepth;\n"
-        "void main(){\n"
-        "  ivec2 at = ivec2(gl_FragCoord.xy);\n"
-        "  outColor = texelFetch(uColor, at, 0);\n"
-        "  float z = min(texelFetch(uDepth, at, 0).r, 0.99999994);\n"
-        "  vec3 enc = fract(z * vec3(1.0, 255.0, 65025.0));\n"
-        "  enc -= enc.yzz * vec3(1.0 / 255.0, 1.0 / 255.0, 0.0);\n"
-        "  outDepth = vec4(enc, 1.0);\n"
-        "}\n";
-    GLuint pvs = compileShader(GL_VERTEX_SHADER, cvert);
-    GLuint pfs = compileShader(GL_FRAGMENT_SHADER, pfrag);
-    if (pvs && pfs) {
-        gPairProg = glCreateProgram();
-        glAttachShader(gPairProg, pvs);
-        glAttachShader(gPairProg, pfs);
-        glLinkProgram(gPairProg);
-        glDeleteShader(pvs);
-        glDeleteShader(pfs);
-        glGetProgramiv(gPairProg, GL_LINK_STATUS, &ok);
-        if (ok) {
-            gPairColorLoc = glGetUniformLocation(gPairProg, "uColor");
-            gPairDepthLoc = glGetUniformLocation(gPairProg, "uDepth");
-        } else {
-            // The single copies still work.
-            glDeleteProgram(gPairProg);
-            gPairProg = 0;
-        }
-    }
-    return true;
-}
-
-/** One framebuffer over a colour and a depth surface, or 0 when the driver refuses. */
-static GLuint pairFbo(GLuint colorTex, GLuint depthTex) {
-    if (!gPairProg) {
-        return 0;
-    }
-    GLuint fbo = 0;
-    glGenFramebuffers(1, &fbo);
-    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_RECTANGLE, colorTex, 0);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_RECTANGLE, depthTex, 0);
-    const GLenum both[2] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1};
-    glDrawBuffers(2, both);
-    bool complete = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
-    if (!complete) {
-        glDeleteFramebuffers(1, &fbo);
-        return 0;
-    }
-    return fbo;
-}
-
-static bool bindSurface(IOSurfaceRef surface, GLuint *tex, GLuint *fbo, int w, int h) {
-    CGLContextObj ctx = CGLGetCurrentContext();
-    if (!ctx) {
-        setError(@"no CGL context");
-        return false;
-    }
-    deleteGl(tex, fbo);
-    glGenTextures(1, tex);
-    glBindTexture(GL_TEXTURE_RECTANGLE, *tex);
-    glTexParameteri(GL_TEXTURE_RECTANGLE, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_RECTANGLE, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-    CGLError cgl = CGLTexImageIOSurface2D(
-        ctx,
-        GL_TEXTURE_RECTANGLE,
-        GL_RGBA,
-        w,
-        h,
-        GL_BGRA,
-        GL_UNSIGNED_INT_8_8_8_8_REV,
-        surface,
-        0
-    );
-    if (cgl != kCGLNoError) {
-        setError([NSString stringWithFormat:@"CGLTexImageIOSurface2D %d", (int)cgl]);
-        return false;
-    }
-    glGenFramebuffers(1, fbo);
-    glBindFramebuffer(GL_FRAMEBUFFER, *fbo);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_RECTANGLE, *tex, 0);
-    GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
-    glBindTexture(GL_TEXTURE_RECTANGLE, 0);
-    if (status != GL_FRAMEBUFFER_COMPLETE) {
-        setError([NSString stringWithFormat:@"IOSurface FBO %u", (unsigned)status]);
-        return false;
-    }
-    return true;
-}
-
-static IOSurfaceRef makeSurface(int w, int h) {
-    NSDictionary *props = @{
-        (id)kIOSurfaceWidth: @(w),
-        (id)kIOSurfaceHeight: @(h),
-        (id)kIOSurfaceBytesPerElement: @4,
-        (id)kIOSurfacePixelFormat: @(kCVPixelFormatType_32BGRA)
-    };
-    return IOSurfaceCreate((__bridge CFDictionaryRef)props);
-}
-
-static id<MTLTexture> metalFromSurface(IOSurfaceRef surface, int w, int h) {
-    MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
-                                                                                    width:(NSUInteger)w
-                                                                                   height:(NSUInteger)h
-                                                                                mipmapped:NO];
-    desc.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
-    desc.storageMode = MTLStorageModeShared;
-    return [gDevice newTextureWithDescriptor:desc iosurface:surface plane:0];
 }
 
 static id<MTLTexture> privateTexOf(MTLPixelFormat format, int w, int h) {
@@ -1204,287 +876,6 @@ static void encodeCloudLight(Passes &pass, const Uniforms &u, bool whole) {
     gCloudLightWhole = false;
 }
 
-static float readDepthAt(GLuint fbo, int x, int y) {
-    float z = -1.0f;
-    glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo);
-    glReadPixels(x, y, 1, 1, GL_DEPTH_COMPONENT, GL_FLOAT, &z);
-    return z;
-}
-
-static void copyColorInto(GLuint targetFbo, GLuint colorTex, int w, int h) {
-    if (!gColorProg || !targetFbo || colorTex == 0) {
-        return;
-    }
-    glDisable(GL_DEPTH_TEST);
-    glDisable(GL_BLEND);
-    glDisable(GL_CULL_FACE);
-    glBindFramebuffer(GL_FRAMEBUFFER, targetFbo);
-    glDrawBuffer(GL_COLOR_ATTACHMENT0);
-    glViewport(0, 0, w, h);
-    glUseProgram(gColorProg);
-    glUniform1i(gColorLoc, 0);
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, colorTex);
-    glBindVertexArray(gDepthVao);
-    glDrawArrays(GL_TRIANGLES, 0, 3);
-}
-
-static void copyColorFromTex(GLuint colorTex, int w, int h) {
-    copyColorInto(gInFbo, colorTex, w, h);
-}
-
-static void packDepthInto(GLuint targetFbo, GLuint tex, int w, int h) {
-    glDisable(GL_DEPTH_TEST);
-    glDisable(GL_BLEND);
-    glDisable(GL_CULL_FACE);
-    glBindFramebuffer(GL_FRAMEBUFFER, targetFbo);
-    glViewport(0, 0, w, h);
-    glClearColor(1.0f, 1.0f, 1.0f, 1.0f);
-    glClear(GL_COLOR_BUFFER_BIT);
-    glUseProgram(gDepthProg);
-    glUniform1i(gDepthLoc, 0);
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, tex);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_NONE);
-    glBindVertexArray(gDepthVao);
-    glDrawArrays(GL_TRIANGLES, 0, 3);
-}
-
-/** Colour and depth of the game's frame into a pair of surfaces. Leaves GL state changed. */
-static void copyPairInto(GLuint fbo, GLuint colorTex, GLuint depthTex, int w, int h) {
-    glDisable(GL_DEPTH_TEST);
-    glDisable(GL_BLEND);
-    glDisable(GL_CULL_FACE);
-    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
-    glViewport(0, 0, w, h);
-    // Everything is overwritten; the clear only saves loading the old content.
-    glClearColor(1.0f, 1.0f, 1.0f, 1.0f);
-    glClear(GL_COLOR_BUFFER_BIT);
-    glUseProgram(gPairProg);
-    glUniform1i(gPairColorLoc, 0);
-    glUniform1i(gPairDepthLoc, 1);
-    glActiveTexture(GL_TEXTURE1);
-    glBindTexture(GL_TEXTURE_2D, depthTex);
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, colorTex);
-    glBindVertexArray(gDepthVao);
-    glDrawArrays(GL_TRIANGLES, 0, 3);
-}
-
-/**
- * The GL state the copies touch. GlStateManager caches its own idea of it, so
- * whatever is not put back stays wrong for everything Minecraft draws later;
- * with GL_DEPTH_TEST left off OpenGL writes no depth at all.
- */
-struct SavedGl {
-    GLint prog = 0, vao = 0, active = 0, tex0 = 0, tex1 = 0, draw = 0, read = 0;
-    GLint vp[4] = {0, 0, 0, 0};
-    GLboolean depth, blend, cull, scissor;
-    GLboolean colorMask[4] = {GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE};
-    GLfloat clear[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-
-    SavedGl() {
-        glGetIntegerv(GL_CURRENT_PROGRAM, &prog);
-        glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &vao);
-        glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
-        glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &draw);
-        glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read);
-        glGetIntegerv(GL_VIEWPORT, vp);
-        glActiveTexture(GL_TEXTURE1);
-        glGetIntegerv(GL_TEXTURE_BINDING_2D, &tex1);
-        glActiveTexture(GL_TEXTURE0);
-        glGetIntegerv(GL_TEXTURE_BINDING_2D, &tex0);
-        depth = glIsEnabled(GL_DEPTH_TEST);
-        blend = glIsEnabled(GL_BLEND);
-        cull = glIsEnabled(GL_CULL_FACE);
-        scissor = glIsEnabled(GL_SCISSOR_TEST);
-        glGetBooleanv(GL_COLOR_WRITEMASK, colorMask);
-        glGetFloatv(GL_COLOR_CLEAR_VALUE, clear);
-        glDisable(GL_SCISSOR_TEST);
-        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-    }
-
-    ~SavedGl() {
-        glBindVertexArray(vao);
-        glActiveTexture(GL_TEXTURE1);
-        glBindTexture(GL_TEXTURE_2D, tex1);
-        glActiveTexture(GL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_2D, tex0);
-        glActiveTexture(active);
-        glUseProgram(prog);
-        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, draw);
-        glBindFramebuffer(GL_READ_FRAMEBUFFER, read);
-        glViewport(vp[0], vp[1], vp[2], vp[3]);
-        glColorMask(colorMask[0], colorMask[1], colorMask[2], colorMask[3]);
-        glClearColor(clear[0], clear[1], clear[2], clear[3]);
-        if (depth) {
-            glEnable(GL_DEPTH_TEST);
-        }
-        if (blend) {
-            glEnable(GL_BLEND);
-        }
-        if (cull) {
-            glEnable(GL_CULL_FACE);
-        }
-        if (scissor) {
-            glEnable(GL_SCISSOR_TEST);
-        }
-    }
-};
-
-static void packDepthFromTex(GLuint tex, int w, int h) {
-    packDepthInto(gDepthFbo, tex, w, h);
-}
-
-static void copyDepth(GLuint gameFbo, GLuint depthTex, int w, int h, bool diagnostics) {
-    if (!gDepthProg || !gDepthFbo || !gDepthCopyFbo) {
-        return;
-    }
-    GLint prevProg = 0;
-    GLint prevVao = 0;
-    GLint prevActive = 0;
-    GLint prevTex = 0;
-    GLint prevDraw = 0;
-    GLint prevRead = 0;
-    GLint vp[4];
-    glGetIntegerv(GL_CURRENT_PROGRAM, &prevProg);
-    glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &prevVao);
-    glGetIntegerv(GL_ACTIVE_TEXTURE, &prevActive);
-    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &prevDraw);
-    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &prevRead);
-    glGetIntegerv(GL_VIEWPORT, vp);
-    glActiveTexture(GL_TEXTURE0);
-    glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevTex);
-    GLboolean depthTest = glIsEnabled(GL_DEPTH_TEST);
-    GLboolean blend = glIsEnabled(GL_BLEND);
-    GLboolean cull = glIsEnabled(GL_CULL_FACE);
-    GLboolean scissor = glIsEnabled(GL_SCISSOR_TEST);
-    while (glGetError() != GL_NO_ERROR) {
-    }
-    if (scissor) {
-        glDisable(GL_SCISSOR_TEST);
-    }
-    GLint attType = 0, attName = 0, texW = 0, texH = 0, texFmt = 0;
-    int cx = w / 2;
-    int cy = h / 2;
-    float srcC = -1.0f;
-    float srcTL = -1.0f;
-    if (diagnostics) {
-        glBindFramebuffer(GL_READ_FRAMEBUFFER, gameFbo);
-        glGetFramebufferAttachmentParameteriv(GL_READ_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE, &attType);
-        glGetFramebufferAttachmentParameteriv(GL_READ_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME, &attName);
-        if (depthTex != 0) {
-            glBindTexture(GL_TEXTURE_2D, depthTex);
-            glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &texW);
-            glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &texH);
-            glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_INTERNAL_FORMAT, &texFmt);
-        }
-        srcC = readDepthAt(gameFbo, cx, cy);
-        srcTL = readDepthAt(gameFbo, 8, h > 16 ? h - 9 : 8);
-    }
-    while (glGetError() != GL_NO_ERROR) {
-    }
-    glBindFramebuffer(GL_READ_FRAMEBUFFER, gameFbo);
-    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, gDepthCopyFbo);
-    glBlitFramebuffer(0, 0, w, h, 0, 0, w, h, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
-    GLenum blitErr = glGetError();
-    GLenum copyErr = GL_NO_ERROR;
-    float copyC = diagnostics ? readDepthAt(gDepthCopyFbo, cx, cy) : 1.0f;
-    float zmin = 1.0f;
-    float zmax = 0.0f;
-    if (diagnostics) {
-        for (int gy = 0; gy < 5; gy++) {
-            for (int gx = 0; gx < 5; gx++) {
-                int px = gx * (w - 1) / 4;
-                int py = gy * (h - 1) / 4;
-                float z = readDepthAt(gDepthCopyFbo, px, py);
-                if (z < zmin) {
-                    zmin = z;
-                }
-                if (z > zmax) {
-                    zmax = z;
-                }
-            }
-        }
-    }
-    int usedGetTex = 0;
-    if ((blitErr != GL_NO_ERROR || copyC <= 0.00001f) && depthTex != 0) {
-        int count = w * h;
-        if (gDepthScratchCount < count) {
-            free(gDepthScratch);
-            gDepthScratch = (float *)malloc((size_t)count * sizeof(float));
-            gDepthScratchCount = gDepthScratch ? count : 0;
-        }
-        if (gDepthScratch) {
-            while (glGetError() != GL_NO_ERROR) {
-            }
-            glBindTexture(GL_TEXTURE_2D, depthTex);
-            glGetTexImage(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT, GL_FLOAT, gDepthScratch);
-            GLenum getErr = glGetError();
-            if (getErr == GL_NO_ERROR) {
-                glBindTexture(GL_TEXTURE_2D, gDepthCopyTex);
-                glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_DEPTH_COMPONENT, GL_FLOAT, gDepthScratch);
-                copyC = gDepthScratch[(size_t)cy * (size_t)w + (size_t)cx];
-                srcC = copyC;
-                srcTL = gDepthScratch[(size_t)(h > 16 ? h - 9 : 8) * (size_t)w + 8];
-                usedGetTex = 1;
-                copyErr = glGetError();
-            } else {
-                copyErr = getErr;
-            }
-        }
-    }
-    GLuint packSrc = gDepthCopyTex;
-    if ((blitErr != GL_NO_ERROR || copyC <= 0.00001f) && usedGetTex == 0 && depthTex != 0) {
-        packSrc = depthTex;
-    }
-    packDepthFromTex(packSrc, w, h);
-    if (diagnostics) {
-        unsigned char packed[4];
-        glBindFramebuffer(GL_READ_FRAMEBUFFER, gDepthFbo);
-        glReadPixels(cx, cy, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, packed);
-        gDebugStats = [NSString stringWithFormat:
-            @"blitErr=%u copyErr=%u packSrc=%u attType=%d attName=%d texW=%d texH=%d texFmt=%d srcCenter=%.5f srcTL=%.5f copyCenter=%.5f zmin=%.5f zmax=%.5f packR=%u packG=%u packB=%u getTex=%d",
-            (unsigned)blitErr,
-            (unsigned)copyErr,
-            (unsigned)packSrc,
-            (int)attType,
-            (int)attName,
-            (int)texW,
-            (int)texH,
-            (int)texFmt,
-            srcC,
-            srcTL,
-            copyC,
-            zmin,
-            zmax,
-            (unsigned)packed[0],
-            (unsigned)packed[1],
-            (unsigned)packed[2],
-            usedGetTex];
-    }
-    glBindVertexArray(prevVao);
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, prevTex);
-    glActiveTexture(prevActive);
-    glUseProgram(prevProg);
-    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, prevDraw);
-    glBindFramebuffer(GL_READ_FRAMEBUFFER, prevRead);
-    glViewport(vp[0], vp[1], vp[2], vp[3]);
-    if (depthTest) {
-        glEnable(GL_DEPTH_TEST);
-    }
-    if (blend) {
-        glEnable(GL_BLEND);
-    }
-    if (cull) {
-        glEnable(GL_CULL_FACE);
-    }
-    if (scissor) {
-        glEnable(GL_SCISSOR_TEST);
-    }
-}
-
 /**
  * Explosions and lightning of the coming frame: the blasts' boxes and parts
  * (BlastFrame in Shaders.metal) and the lines of light (GlowLine).
@@ -1689,66 +1080,25 @@ static void encodeUploads(id<MTLCommandBuffer> cmd) {
 }
 
 /**
- * Copies the alpha of the block atlas's base level into an R8 Metal texture.
+ * Reads the alpha of the block atlas through a view of the game's own texture.
  * Runs once per resource load; plant shadows alpha test against it.
  */
-extern "C" JNIEXPORT void JNICALL Java_m3render_MetalBackend_nUploadAtlas(JNIEnv *env, jclass, jint glTex) {
-    (void)env;
-    if (!gDevice || glTex <= 0) {
+extern "C" JNIEXPORT void JNICALL Java_m3render_MetalBackend_nUploadAtlas(JNIEnv *, jclass, jlong texture) {
+    id<MTLTexture> atlas = (__bridge id<MTLTexture>)(void *)texture;
+    if (!gDevice || !atlas) {
         return;
     }
-    GLint prevActive = 0;
-    GLint prevTex = 0;
-    GLint prevPack = 0;
-    glGetIntegerv(GL_ACTIVE_TEXTURE, &prevActive);
-    glActiveTexture(GL_TEXTURE0);
-    glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevTex);
-    glGetIntegerv(GL_PACK_ALIGNMENT, &prevPack);
-    glBindTexture(GL_TEXTURE_2D, (GLuint)glTex);
-    GLint w = 0;
-    GLint h = 0;
-    glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &w);
-    glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &h);
-    unsigned char *rgba = NULL;
-    if (w > 0 && h > 0 && w <= 16384 && h <= 16384) {
-        rgba = (unsigned char *)malloc((size_t)w * (size_t)h * 4);
+    id<MTLTexture> view = [atlas newTextureViewWithPixelFormat:atlas.pixelFormat
+                                                   textureType:MTLTextureType2D
+                                                        levels:NSMakeRange(0, atlas.mipmapLevelCount)
+                                                        slices:NSMakeRange(0, 1)
+                                                       swizzle:MTLTextureSwizzleChannelsMake(MTLTextureSwizzleAlpha, MTLTextureSwizzleZero,
+                                                                                             MTLTextureSwizzleZero, MTLTextureSwizzleOne)];
+    if (view) {
+        gAtlasTex = view;
+    } else {
+        setError(@"atlas view failed");
     }
-    if (rgba) {
-        glPixelStorei(GL_PACK_ALIGNMENT, 1);
-        glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
-    }
-    glPixelStorei(GL_PACK_ALIGNMENT, prevPack);
-    glBindTexture(GL_TEXTURE_2D, (GLuint)prevTex);
-    glActiveTexture((GLenum)prevActive);
-    if (!rgba) {
-        setError(@"atlas readback failed");
-        return;
-    }
-    size_t count = (size_t)w * (size_t)h;
-    unsigned char *alpha = (unsigned char *)malloc(count);
-    if (!alpha) {
-        free(rgba);
-        return;
-    }
-    for (size_t i = 0; i < count; i++) {
-        alpha[i] = rgba[i * 4 + 3];
-    }
-    free(rgba);
-    MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR8Unorm
-                                                                                    width:(NSUInteger)w
-                                                                                   height:(NSUInteger)h
-                                                                                mipmapped:NO];
-    desc.usage = MTLTextureUsageShaderRead;
-    desc.storageMode = MTLStorageModeShared;
-    id<MTLTexture> tex = [gDevice newTextureWithDescriptor:desc];
-    if (tex) {
-        [tex replaceRegion:MTLRegionMake2D(0, 0, (NSUInteger)w, (NSUInteger)h)
-               mipmapLevel:0
-                 withBytes:alpha
-               bytesPerRow:(NSUInteger)w];
-        gAtlasTex = tex;
-    }
-    free(alpha);
 }
 
 /** The PlantModels quad table, as float4 slots. */
@@ -1805,177 +1155,6 @@ extern "C" JNIEXPORT void JNICALL Java_m3render_MetalBackend_nUploadOceanSpectru
     }
 }
 
-/**
- * Copies colour and depth of the main target just before translucent terrain
- * is drawn. The water shading reads the sea floor from here, unblended with
- * vanilla's water texture, and the true water thickness along each view ray.
- */
-extern "C" JNIEXPORT void JNICALL Java_m3render_MetalBackend_nCaptureOpaque(
-    JNIEnv *env, jclass, jint gameFbo, jint depthTex, jint colorTex, jint width, jint height
-) {
-    (void)env;
-    (void)gameFbo;
-    if (!gOpaqueFbo || !gOpaqueDepthFbo || !gDepthProg || width != gWidth || height != gHeight) {
-        return;
-    }
-    if (gOpaquePairFbo) {
-        SavedGl saved;
-        while (glGetError() != GL_NO_ERROR) {
-        }
-        copyPairInto(gOpaquePairFbo, (GLuint)colorTex, (GLuint)depthTex, width, height);
-        gOpaqueCaptured = glGetError() == GL_NO_ERROR;
-        return;
-    }
-    GLint prevProg = 0;
-    GLint prevVao = 0;
-    GLint prevActive = 0;
-    GLint prevTex = 0;
-    GLint prevDraw = 0;
-    GLint prevRead = 0;
-    GLint vp[4];
-    glGetIntegerv(GL_CURRENT_PROGRAM, &prevProg);
-    glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &prevVao);
-    glGetIntegerv(GL_ACTIVE_TEXTURE, &prevActive);
-    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &prevDraw);
-    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &prevRead);
-    glGetIntegerv(GL_VIEWPORT, vp);
-    glActiveTexture(GL_TEXTURE0);
-    glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevTex);
-    GLboolean depthTest = glIsEnabled(GL_DEPTH_TEST);
-    GLboolean blend = glIsEnabled(GL_BLEND);
-    GLboolean cull = glIsEnabled(GL_CULL_FACE);
-    GLboolean scissor = glIsEnabled(GL_SCISSOR_TEST);
-    GLboolean depthMask = GL_TRUE;
-    glGetBooleanv(GL_DEPTH_WRITEMASK, &depthMask);
-    GLboolean colorMask[4] = {GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE};
-    glGetBooleanv(GL_COLOR_WRITEMASK, colorMask);
-    GLfloat clearColor[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-    glGetFloatv(GL_COLOR_CLEAR_VALUE, clearColor);
-    GLint prevCompare = GL_NONE;
-    glBindTexture(GL_TEXTURE_2D, (GLuint)depthTex);
-    glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, &prevCompare);
-    while (glGetError() != GL_NO_ERROR) {
-    }
-    if (scissor) {
-        glDisable(GL_SCISSOR_TEST);
-    }
-    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-    copyColorInto(gOpaqueFbo, (GLuint)colorTex, width, height);
-    packDepthInto(gOpaqueDepthFbo, (GLuint)depthTex, width, height);
-    GLenum err = glGetError();
-    glBindTexture(GL_TEXTURE_2D, (GLuint)depthTex);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, prevCompare);
-    glBindVertexArray(prevVao);
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, prevTex);
-    glActiveTexture(prevActive);
-    glUseProgram(prevProg);
-    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, prevDraw);
-    glBindFramebuffer(GL_READ_FRAMEBUFFER, prevRead);
-    glViewport(vp[0], vp[1], vp[2], vp[3]);
-    glColorMask(colorMask[0], colorMask[1], colorMask[2], colorMask[3]);
-    glDepthMask(depthMask);
-    glClearColor(clearColor[0], clearColor[1], clearColor[2], clearColor[3]);
-    if (depthTest) {
-        glEnable(GL_DEPTH_TEST);
-    }
-    if (blend) {
-        glEnable(GL_BLEND);
-    }
-    if (cull) {
-        glEnable(GL_CULL_FACE);
-    }
-    if (scissor) {
-        glEnable(GL_SCISSOR_TEST);
-    }
-    gOpaqueCaptured = err == GL_NO_ERROR;
-}
-
-/**
- * Packs the sun shadow map's GL depth texture into an IOSurface that Metal can
- * read, using the same 24 bit encoding as the camera depth. A depth texture
- * cannot be shared with Metal directly, and 8 bits is nowhere near enough for a
- * depth comparison.
- */
-extern "C" JNIEXPORT void JNICALL Java_m3render_MetalBackend_nPackShadowDepth(
-    JNIEnv *env,
-    jclass,
-    jint depthTex,
-    jint size
-) {
-    (void)env;
-    if (!gDevice || !gDepthProg || size <= 0 || depthTex == 0) {
-        return;
-    }
-    if (gShadowSize != size || !gShadowSurface) {
-        deleteGl(&gShadowGlTex, &gShadowFbo);
-        if (gShadowSurface) {
-            CFRelease(gShadowSurface);
-            gShadowSurface = NULL;
-        }
-        gShadowTex = nil;
-        gShadowSurface = makeSurface(size, size);
-        if (!gShadowSurface) {
-            setError(@"shadow IOSurface failed");
-            return;
-        }
-        gShadowTex = metalFromSurface(gShadowSurface, size, size);
-        if (!bindSurface(gShadowSurface, &gShadowGlTex, &gShadowFbo, size, size)) {
-            return;
-        }
-        gShadowSize = size;
-    }
-
-    GLint prevProg = 0;
-    GLint prevVao = 0;
-    GLint prevActive = 0;
-    GLint prevTex = 0;
-    GLint prevDraw = 0;
-    GLint prevRead = 0;
-    GLint vp[4];
-    glGetIntegerv(GL_CURRENT_PROGRAM, &prevProg);
-    glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &prevVao);
-    glGetIntegerv(GL_ACTIVE_TEXTURE, &prevActive);
-    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &prevDraw);
-    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &prevRead);
-    glGetIntegerv(GL_VIEWPORT, vp);
-    GLboolean depthTest = glIsEnabled(GL_DEPTH_TEST);
-    GLboolean blend = glIsEnabled(GL_BLEND);
-    GLboolean cull = glIsEnabled(GL_CULL_FACE);
-    glActiveTexture(GL_TEXTURE0);
-    glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevTex);
-
-    GLuint savedFbo = gDepthFbo;
-    gDepthFbo = gShadowFbo;
-    packDepthFromTex((GLuint)depthTex, size, size);
-    gDepthFbo = savedFbo;
-    // Submitting is enough: work that reaches the GPU first runs first, so the
-    // frame's Metal pass, committed later, sees the finished pack.
-    if (gStrictSync) {
-        glFinish();
-    } else {
-        glFlush();
-    }
-
-    glBindVertexArray(prevVao);
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, prevTex);
-    glActiveTexture(prevActive);
-    glUseProgram(prevProg);
-    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, prevDraw);
-    glBindFramebuffer(GL_READ_FRAMEBUFFER, prevRead);
-    glViewport(vp[0], vp[1], vp[2], vp[3]);
-    if (depthTest) {
-        glEnable(GL_DEPTH_TEST);
-    }
-    if (blend) {
-        glEnable(GL_BLEND);
-    }
-    if (cull) {
-        glEnable(GL_CULL_FACE);
-    }
-}
-
 extern "C" JNIEXPORT jstring JNICALL Java_m3render_MetalBackend_nTimings(JNIEnv *env, jclass) {
     os_unfair_lock_lock(&gGpuStatsLock);
     double avg = gGpuFrames > 0 ? gGpuMsAccum / (double)gGpuFrames : 0.0;
@@ -1993,18 +1172,21 @@ extern "C" JNIEXPORT jstring JNICALL Java_m3render_MetalBackend_nTimings(JNIEnv 
     gPassFrames = 0;
     os_unfair_lock_unlock(&gGpuStatsLock);
     NSString *text = [NSString stringWithFormat:
-        @"gpuAvgMs=%.3f gpuPeakMs=%.3f frames=%d voxTex=%dx%dx%d uploads=%d bytes=%d strictSync=%d passes:%@",
+        @"gpuAvgMs=%.3f gpuPeakMs=%.3f frames=%d voxTex=%dx%dx%d uploads=%d bytes=%d passes:%@",
         avg, peak, frames,
         gVoxelTex ? (int)gVoxelTex.width : -1,
         gVoxelTex ? (int)gVoxelTex.height : -1,
         gVoxelTex ? (int)gVoxelTex.depth : -1,
-        gVoxelUploads, gVoxelBytes, (int)gStrictSync, passText];
+        gVoxelUploads, gVoxelBytes, passText];
     return env->NewStringUTF(text.UTF8String);
 }
 
 extern "C" JNIEXPORT jstring JNICALL Java_m3render_MetalBackend_nPixelStats(JNIEnv *env, jclass) {
-    const char *text = gPixelStats ? gPixelStats.UTF8String : "";
-    return env->NewStringUTF(text);
+    os_unfair_lock_lock(&gGpuStatsLock);
+    NSString *failed = gCommandError;
+    os_unfair_lock_unlock(&gGpuStatsLock);
+    NSString *text = [NSString stringWithFormat:@"%@ cmdErr=%@", gPixelStats ?: @"", failed ?: @"-"];
+    return env->NewStringUTF(text.UTF8String);
 }
 
 /**
@@ -2175,7 +1357,7 @@ static float whitecapRarity(float wind, float breaking) {
     return q - (2.30753f + 0.27061f * q) / (1.0f + 0.99229f * q + 0.04481f * q * q);
 }
 
-extern "C" JNIEXPORT jboolean JNICALL Java_m3render_MetalBackend_nInit(JNIEnv *env, jclass, jstring source) {
+extern "C" JNIEXPORT jboolean JNICALL Java_m3render_MetalBackend_nInit(JNIEnv *env, jclass, jstring source, jlong device, jlong event) {
     const char *csrc = env->GetStringUTFChars(source, nullptr);
     if (!csrc) {
         setError(@"empty metal source");
@@ -2183,9 +1365,11 @@ extern "C" JNIEXPORT jboolean JNICALL Java_m3render_MetalBackend_nInit(JNIEnv *e
     }
     NSString *nsSrc = [NSString stringWithUTF8String:csrc];
     env->ReleaseStringUTFChars(source, csrc);
-    gDevice = MTLCreateSystemDefaultDevice();
-    if (!gDevice) {
-        setError(@"no MTLDevice");
+    // The device the game's Vulkan driver runs on, so textures can be shared.
+    gDevice = (__bridge id<MTLDevice>)(void *)device;
+    gTurn = (__bridge id<MTLSharedEvent>)(void *)event;
+    if (!gDevice || !gTurn) {
+        setError(@"no MTLDevice or MTLSharedEvent");
         return JNI_FALSE;
     }
     gQueue = [gDevice newCommandQueue];
@@ -2430,7 +1614,10 @@ extern "C" JNIEXPORT jboolean JNICALL Java_m3render_MetalBackend_nInit(JNIEnv *e
     gNothingBehind = [gDevice newTextureWithDescriptor:nothing];
     uint16_t none[4] = {0, 0, 0, 0};
     [gNothingBehind replaceRegion:MTLRegionMake2D(0, 0, 1, 1) mipmapLevel:0 withBytes:none bytesPerRow:8];
-    if (!compileDepthProgram()) {
+    id<MTLFunction> depthCopy = generalFunction(@"depthCopy");
+    gDepthCopyPass = depthCopy ? [gDevice newComputePipelineStateWithFunction:depthCopy error:&error] : nil;
+    if (!gDepthCopyPass) {
+        setError(error.localizedDescription ?: @"missing depth copy kernel");
         return JNI_FALSE;
     }
     gNoBreaker = surfTexture(MTLTextureType3D, 1, 1, 1);
@@ -2443,32 +1630,17 @@ extern "C" JNIEXPORT jboolean JNICALL Java_m3render_MetalBackend_nInit(JNIEnv *e
 }
 
 extern "C" JNIEXPORT void JNICALL Java_m3render_MetalBackend_nResize(JNIEnv *env, jclass, jint w, jint h) {
-    waitForGpu();
     (void)env;
     if (w <= 0 || h <= 0) {
         return;
     }
-    if (gWidth == w && gHeight == h && gInSurface) {
+    if (gWidth == w && gHeight == h && gOutTex) {
         return;
     }
     gWidth = 0;
     gHeight = 0;
-    deleteGl(&gInGlTex, &gInFbo);
-    deleteGl(&gOutGlTex, &gOutFbo);
-    deleteGl(&gDepthGlTex, &gDepthFbo);
-    glDeleteFramebuffers(1, &gInPairFbo);
-    glDeleteFramebuffers(1, &gOpaquePairFbo);
-    gInPairFbo = 0;
-    gOpaquePairFbo = 0;
-    if (gDepthCopyFbo) {
-        glDeleteFramebuffers(1, &gDepthCopyFbo);
-        gDepthCopyFbo = 0;
-    }
-    if (gDepthCopyTex) {
-        glDeleteTextures(1, &gDepthCopyTex);
-        gDepthCopyTex = 0;
-    }
     gInTex = nil;
+    gInCopy = nil;
     gOutTex = nil;
     gDepthTex = nil;
     gBloomA = nil;
@@ -2486,44 +1658,14 @@ extern "C" JNIEXPORT void JNICALL Java_m3render_MetalBackend_nResize(JNIEnv *env
     gBehindProbeA = nil;
     gBehindProbeB = nil;
     gBehindTex = nil;
-    if (gInSurface) {
-        CFRelease(gInSurface);
-        gInSurface = NULL;
-    }
-    if (gOutSurface) {
-        CFRelease(gOutSurface);
-        gOutSurface = NULL;
-    }
-    if (gDepthSurface) {
-        CFRelease(gDepthSurface);
-        gDepthSurface = NULL;
-    }
-    deleteGl(&gOpaqueGlTex, &gOpaqueFbo);
-    deleteGl(&gOpaqueDepthGlTex, &gOpaqueDepthFbo);
     gOpaqueTex = nil;
     gOpaqueDepthTex = nil;
-    gOpaqueCaptured = false;
     gOpaqueThisFrame = false;
-    if (gOpaqueSurface) {
-        CFRelease(gOpaqueSurface);
-        gOpaqueSurface = NULL;
-    }
-    if (gOpaqueDepthSurface) {
-        CFRelease(gOpaqueDepthSurface);
-        gOpaqueDepthSurface = NULL;
-    }
-    gOpaqueSurface = makeSurface(w, h);
-    gOpaqueDepthSurface = makeSurface(w, h);
-    gInSurface = makeSurface(w, h);
-    gOutSurface = makeSurface(w, h);
-    gDepthSurface = makeSurface(w, h);
-    if (!gInSurface || !gOutSurface || !gDepthSurface) {
-        setError(@"IOSurfaceCreate failed");
-        return;
-    }
-    gInTex = metalFromSurface(gInSurface, w, h);
-    gOutTex = metalFromSurface(gOutSurface, w, h);
-    gDepthTex = metalFromSurface(gDepthSurface, w, h);
+    // The composite writes here and a blit takes it to the game's colour
+    // texture, whose format is the same.
+    gOutTex = privateTexOf(MTLPixelFormatRGBA8Unorm, w, h);
+    gDepthTex = privateTexOf(MTLPixelFormatR32Float, w, h);
+    gOpaqueDepthTex = privateTexOf(MTLPixelFormatR32Float, w, h);
     int bw = (w + 1) / 2;
     int bh = (h + 1) / 2;
     gBloomA = privateTex(bw, bh);
@@ -2531,13 +1673,7 @@ extern "C" JNIEXPORT void JNICALL Java_m3render_MetalBackend_nResize(JNIEnv *env
     gLitTex = hdrTex(w, h);
     gSeaBeam = beamTexFor(w, h);
     gSeaHit = privateTexOf(MTLPixelFormatR32Float, w, h);
-    MTLTextureDescriptor *composed = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
-                                                                                       width:(NSUInteger)w
-                                                                                      height:(NSUInteger)h
-                                                                                   mipmapped:NO];
-    composed.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
-    composed.storageMode = MTLStorageModePrivate;
-    gComposed = [gDevice newTextureWithDescriptor:composed];
+    gComposed = privateTexOf(MTLPixelFormatRGBA8Unorm, w, h);
     gRayTex = hdrTex((w + 3) / 4, (h + 3) / 4);
     // Shadow, occlusion and bounce light are traced at half resolution and
     // upsampled with the full resolution depth. See probePass.
@@ -2550,61 +1686,9 @@ extern "C" JNIEXPORT void JNICALL Java_m3render_MetalBackend_nResize(JNIEnv *env
     // Seen through a moving sheet of water that bends it: half resolution is
     // enough, and the pass costs a quarter.
     gBehindTex = hdrTex(bw, bh);
-    if (!gLitTex || !gSeaBeam || !gSeaHit || !gComposed || !gRayTex || !gProbeA || !gProbeB || !gProbeFA || !gProbeFB
+    if (!gOutTex || !gDepthTex || !gOpaqueDepthTex || !gLitTex || !gSeaBeam || !gSeaHit || !gComposed || !gRayTex || !gProbeA || !gProbeB || !gProbeFA || !gProbeFB
         || !gBehindProbeA || !gBehindProbeB || !gBehindTex) {
         setError(@"hdr target alloc failed");
-        return;
-    }
-    if (!bindSurface(gInSurface, &gInGlTex, &gInFbo, w, h)) {
-        return;
-    }
-    if (!bindSurface(gOutSurface, &gOutGlTex, &gOutFbo, w, h)) {
-        return;
-    }
-    if (!bindSurface(gDepthSurface, &gDepthGlTex, &gDepthFbo, w, h)) {
-        return;
-    }
-    gInPairFbo = pairFbo(gInGlTex, gDepthGlTex);
-    // The opaque copy is optional: without it the water falls back to the
-    // voxel depth estimate, so a failure here must not stop the pipeline.
-    if (gOpaqueSurface && gOpaqueDepthSurface
-        && bindSurface(gOpaqueSurface, &gOpaqueGlTex, &gOpaqueFbo, w, h)
-        && bindSurface(gOpaqueDepthSurface, &gOpaqueDepthGlTex, &gOpaqueDepthFbo, w, h)) {
-        gOpaqueTex = metalFromSurface(gOpaqueSurface, w, h);
-        gOpaqueDepthTex = metalFromSurface(gOpaqueDepthSurface, w, h);
-        gOpaquePairFbo = pairFbo(gOpaqueGlTex, gOpaqueDepthGlTex);
-    } else {
-        deleteGl(&gOpaqueGlTex, &gOpaqueFbo);
-        deleteGl(&gOpaqueDepthGlTex, &gOpaqueDepthFbo);
-        setError(nil);
-    }
-    glGenTextures(1, &gDepthCopyTex);
-    glBindTexture(GL_TEXTURE_2D, gDepthCopyTex);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_NONE);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT32F, w, h, 0, GL_DEPTH_COMPONENT, GL_FLOAT, nullptr);
-    glGenFramebuffers(1, &gDepthCopyFbo);
-    glBindFramebuffer(GL_FRAMEBUFFER, gDepthCopyFbo);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, gDepthCopyTex, 0);
-    glDrawBuffer(GL_NONE);
-    glReadBuffer(GL_NONE);
-    GLenum depthStatus = glCheckFramebufferStatus(GL_FRAMEBUFFER);
-    if (depthStatus != GL_FRAMEBUFFER_COMPLETE) {
-        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, 0, 0);
-        glBindTexture(GL_TEXTURE_2D, gDepthCopyTex);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH24_STENCIL8, w, h, 0, GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, nullptr);
-        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, gDepthCopyTex, 0);
-        glDrawBuffer(GL_NONE);
-        glReadBuffer(GL_NONE);
-        depthStatus = glCheckFramebufferStatus(GL_FRAMEBUFFER);
-    }
-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
-    glBindTexture(GL_TEXTURE_2D, 0);
-    if (depthStatus != GL_FRAMEBUFFER_COMPLETE) {
-        setError([NSString stringWithFormat:@"depth copy FBO %u", (unsigned)depthStatus]);
         return;
     }
     gWidth = w;
@@ -2612,83 +1696,64 @@ extern "C" JNIEXPORT void JNICALL Java_m3render_MetalBackend_nResize(JNIEnv *env
     setError(nil);
 }
 
-extern "C" JNIEXPORT void JNICALL Java_m3render_MetalBackend_nProcess(
+/** The game's depth (1 near, 0 far) as the shaders read it, in a texture of our own. */
+static void encodeDepthCopy(id<MTLCommandBuffer> cmd, id<MTLTexture> from, id<MTLTexture> to) {
+    id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+    [enc setComputePipelineState:gDepthCopyPass];
+    [enc setTexture:from atIndex:0];
+    [enc setTexture:to atIndex:1];
+    [enc dispatchThreads:MTLSizeMake(to.width, to.height, 1) threadsPerThreadgroup:kGroupSize];
+    [enc endEncoding];
+}
+
+/**
+ * Lights one frame. All textures are the game's, as MTLTexture pointers; the
+ * opaque and shadow ones may be 0. The Vulkan queue signals waitValue when they
+ * are drawn and goes on once signalValue is reached.
+ */
+extern "C" JNIEXPORT jboolean JNICALL Java_m3render_MetalBackend_nProcess(
     JNIEnv *env,
     jclass,
-    jint gameFbo,
-    jint depthTex,
-    jint colorTex,
+    jlong colorPtr,
+    jlong depthPtr,
+    jlong opaquePtr,
+    jlong opaqueDepthPtr,
+    jlong shadowPtr,
     jint width,
     jint height,
     jfloatArray params,
-    jboolean copyColor
+    jboolean copyColor,
+    jlong waitValue,
+    jlong signalValue
 ) {
-    if (!gQueue || !gInFbo || !gOutFbo || width != gWidth || height != gHeight || !params) {
-        return;
+    id<MTLTexture> gameColor = (__bridge id<MTLTexture>)(void *)colorPtr;
+    id<MTLTexture> gameDepth = (__bridge id<MTLTexture>)(void *)depthPtr;
+    id<MTLTexture> opaqueColor = (__bridge id<MTLTexture>)(void *)opaquePtr;
+    id<MTLTexture> opaqueDepth = (__bridge id<MTLTexture>)(void *)opaqueDepthPtr;
+    id<MTLTexture> shadowDepth = (__bridge id<MTLTexture>)(void *)shadowPtr;
+    if (!gQueue || !gOutTex || !gameColor || !gameDepth || width != gWidth || height != gHeight || !params) {
+        return JNI_FALSE;
+    }
+    if (gameColor.pixelFormat != MTLPixelFormatRGBA8Unorm) {
+        setError([NSString stringWithFormat:@"unexpected colour format %lu", (unsigned long)gameColor.pixelFormat]);
+        return JNI_FALSE;
     }
     if (env->GetArrayLength(params) < kParamCount) {
-        return;
+        return JNI_FALSE;
     }
     jfloat *p = env->GetFloatArrayElements(params, nullptr);
     if (!p) {
-        return;
+        return JNI_FALSE;
     }
-    GLint prevDraw = 0;
-    GLint prevRead = 0;
-    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &prevDraw);
-    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &prevRead);
-    GLenum copyErr = GL_NO_ERROR;
-    // A dump takes the long way round: it reads the single copies back.
-    bool pairCopied = false;
-    if (copyColor && gInPairFbo && p[111] <= 0.5f) {
-        SavedGl saved;
-        while (glGetError() != GL_NO_ERROR) {
+    if (copyColor) {
+        // What was drawn belongs to this frame only; debug re-runs of the same
+        // frame reuse it.
+        gOpaqueThisFrame = opaqueColor && opaqueDepth;
+        gOpaqueTex = opaqueColor;
+        gShadowThisFrame = shadowDepth != nil;
+        if (shadowDepth && (!gShadowTex || gShadowTex.width != shadowDepth.width)) {
+            gShadowTex = privateTexOf(MTLPixelFormatR32Float, (int)shadowDepth.width, (int)shadowDepth.height);
         }
-        copyPairInto(gInPairFbo, (GLuint)colorTex, (GLuint)depthTex, width, height);
-        copyErr = glGetError();
-        pairCopied = copyErr == GL_NO_ERROR;
-    }
-    if (copyColor && !pairCopied) {
-        GLint prevProg = 0;
-        GLint prevVao = 0;
-        GLint prevTex = 0;
-        GLint prevActive = 0;
-        GLint vp[4];
-        glGetIntegerv(GL_CURRENT_PROGRAM, &prevProg);
-        glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &prevVao);
-        glGetIntegerv(GL_ACTIVE_TEXTURE, &prevActive);
-        glGetIntegerv(GL_VIEWPORT, vp);
-        glActiveTexture(GL_TEXTURE0);
-        glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevTex);
-        // copyColorFromTex turns these off. GlStateManager caches its own idea
-        // of them, so anything Minecraft draws afterwards keeps running with
-        // them off; with GL_DEPTH_TEST disabled OpenGL writes no depth at all,
-        // which silently emptied the sun shadow map.
-        GLboolean hadDepth = glIsEnabled(GL_DEPTH_TEST);
-        GLboolean hadBlend = glIsEnabled(GL_BLEND);
-        GLboolean hadCull = glIsEnabled(GL_CULL_FACE);
-        while (glGetError() != GL_NO_ERROR) {
-        }
-        glBindFramebuffer(GL_FRAMEBUFFER, 0);
-        copyColorFromTex((GLuint)colorTex, width, height);
-        copyErr = glGetError();
-        if (hadDepth) {
-            glEnable(GL_DEPTH_TEST);
-        }
-        if (hadBlend) {
-            glEnable(GL_BLEND);
-        }
-        if (hadCull) {
-            glEnable(GL_CULL_FACE);
-        }
-        glBindVertexArray(prevVao);
-        glActiveTexture(GL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_2D, prevTex);
-        glActiveTexture(prevActive);
-        glUseProgram(prevProg);
-        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, prevDraw);
-        glBindFramebuffer(GL_READ_FRAMEBUFFER, prevRead);
-        glViewport(vp[0], vp[1], vp[2], vp[3]);
     }
 
     Uniforms u;
@@ -2749,7 +1814,7 @@ extern "C" JNIEXPORT void JNICALL Java_m3render_MetalBackend_nProcess(
     u.godRays = p[220];
     u.glare = p[221];
     memcpy(u.lightMatrix, p + 222, 16 * sizeof(float));
-    u.shadowReady = gShadowTex ? p[238] : 0.0f;
+    u.shadowReady = gShadowTex && gShadowThisFrame ? p[238] : 0.0f;
     u.shadowTexel = p[239];
     u.explosionCount = p[240];
     u.explosionStrength = p[241];
@@ -2765,12 +1830,6 @@ extern "C" JNIEXPORT void JNICALL Java_m3render_MetalBackend_nProcess(
     u.waterMapReady = gWaterMapTex && gWaterMapTex.width > 1 ? p[301] : 0.0f;
     u.waterMapCenter[0] = p[302];
     u.waterMapCenter[1] = p[303];
-    if (copyColor) {
-        // The capture belongs to this frame only; debug re-runs of the same
-        // frame reuse it.
-        gOpaqueThisFrame = gOpaqueCaptured;
-        gOpaqueCaptured = false;
-    }
     u.opaqueReady = (gOpaqueThisFrame && gOpaqueTex && gOpaqueDepthTex) ? 1.0f : 0.0f;
     u.oceanTime = p[305];
     u.wind = p[306];
@@ -2911,30 +1970,11 @@ extern "C" JNIEXPORT void JNICALL Java_m3render_MetalBackend_nProcess(
     u.probeSize[0] = (float)gProbeA.width;
     u.probeSize[1] = (float)gProbeA.height;
     bool diagnostics = p[111] > 0.5f;
-    gStrictSync = p[477] > 0.5f;
     env->ReleaseFloatArrayElements(params, p, JNI_ABORT);
 
-    // Color and depth must belong to the same frame. Previously depth was
-    // copied after Metal completed, so every frame lit current color with the
-    // previous frame's geometry and shimmered whenever the camera moved.
-    // Hand-off between the two APIs without stalling the CPU: glFlush puts
-    // the copies on the GPU ahead of the Metal pass, and waitUntilScheduled
-    // below puts the Metal pass ahead of the blit back. The GPU runs them in
-    // that order while the CPU goes on with the rest of the frame.
-    if (copyColor && !pairCopied) {
-        copyDepth((GLuint)gameFbo, (GLuint)depthTex, width, height, diagnostics);
-    }
-    if (gStrictSync || diagnostics) {
-        glFinish();
-    } else {
-        glFlush();
-    }
-    // One frame of Metal work in flight, no more. Without this the CPU ran
-    // three or four frames ahead and then stood still for all of them at once,
-    // about 100 ms: a smooth average with a stutter in it. The frame's GL work
-    // is already on its way, so the GPU stays busy while this waits.
-    waitForGpu();
-
+    // Nothing here may wait for the GPU. This command buffer only starts once
+    // the game has submitted the frame's Vulkan work, at the end of the frame,
+    // and the game itself keeps no more than one submit in flight.
     uint32_t *seen = (uint32_t *)gSeen.contents;
     if (copyColor) {
         gFramesSinceWater = seen[0] ? 0 : gFramesSinceWater + 1;
@@ -2948,6 +1988,28 @@ extern "C" JNIEXPORT void JNICALL Java_m3render_MetalBackend_nProcess(
     int bw = (int)gBloomA.width;
     int bh = (int)gBloomA.height;
     id<MTLCommandBuffer> cmd = [gQueue commandBuffer];
+    [cmd encodeWaitForEvent:gTurn value:(uint64_t)waitValue];
+    if (copyColor) {
+        encodeDepthCopy(cmd, gameDepth, gDepthTex);
+        if (gOpaqueThisFrame) {
+            encodeDepthCopy(cmd, opaqueDepth, gOpaqueDepthTex);
+        }
+        if (gShadowThisFrame) {
+            encodeDepthCopy(cmd, shadowDepth, gShadowTex);
+        }
+        gInTex = gameColor;
+        if (diagnostics) {
+            // The result goes back into the game's texture, and a dump lights
+            // the same frame once more for every view.
+            if (!gInCopy) {
+                gInCopy = privateTexOf(MTLPixelFormatRGBA8Unorm, width, height);
+            }
+            id<MTLBlitCommandEncoder> keep = [cmd blitCommandEncoder];
+            [keep copyFromTexture:gameColor toTexture:gInCopy];
+            [keep endEncoding];
+            gInTex = gInCopy;
+        }
+    }
     encodeUploads(cmd);
     // Shader lab timing: passes to leave out (bits as in M3Settings.perfSkip).
     int skip = (int)u.perfSkip;
@@ -3414,7 +2476,20 @@ extern "C" JNIEXPORT void JNICALL Java_m3render_MetalBackend_nProcess(
     }
     pass.end();
     pass.collect();
+    if (!(skip & 128)) {
+        id<MTLBlitCommandEncoder> back = [cmd blitCommandEncoder];
+        [back copyFromTexture:gOutTex sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
+                   sourceSize:MTLSizeMake((NSUInteger)width, (NSUInteger)height, 1)
+                    toTexture:gameColor destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
+        [back endEncoding];
+    }
+    [cmd encodeSignalEvent:gTurn value:(uint64_t)signalValue];
     [cmd addCompletedHandler:^(id<MTLCommandBuffer> done) {
+        if (done.error) {
+            os_unfair_lock_lock(&gGpuStatsLock);
+            gCommandError = done.error.localizedDescription;
+            os_unfair_lock_unlock(&gGpuStatsLock);
+        }
         double gpuMs = (done.GPUEndTime - done.GPUStartTime) * 1000.0;
         if (gpuMs > 0.0 && gpuMs < 1000.0) {
             os_unfair_lock_lock(&gGpuStatsLock);
@@ -3427,52 +2502,9 @@ extern "C" JNIEXPORT void JNICALL Java_m3render_MetalBackend_nProcess(
         }
     }];
     [cmd commit];
-    if (gStrictSync || diagnostics) {
-        [cmd waitUntilCompleted];
-        gInFlight = nil;
-    } else {
-        [cmd waitUntilScheduled];
-        gInFlight = cmd;
-    }
-    NSString *cmdErr = diagnostics && cmd.error ? cmd.error.localizedDescription : @"-";
-
-    while (glGetError() != GL_NO_ERROR) {
-    }
-    glBindFramebuffer(GL_READ_FRAMEBUFFER, gOutFbo);
-    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, gameFbo);
-    glDrawBuffer(GL_COLOR_ATTACHMENT0);
-    glReadBuffer(GL_COLOR_ATTACHMENT0);
-    glBlitFramebuffer(0, 0, width, height, 0, 0, width, height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
-    GLenum outBlitErr = glGetError();
     if (diagnostics) {
-        unsigned char inPx[4];
-        unsigned char outPx[4];
-        unsigned char depthPx[4];
-        probeSurface(gInSurface, width / 2, height / 2, inPx);
-        probeSurface(gOutSurface, width / 2, height / 2, outPx);
-        probeSurface(gDepthSurface, width / 2, height / 2, depthPx);
-        unsigned inMax = surfaceMax(gInSurface, width, height);
-        unsigned outMax = surfaceMax(gOutSurface, width, height);
-        unsigned depthMax = surfaceMax(gDepthSurface, width, height);
-        unsigned inGlMax = glMaxOfFbo(gInFbo, width, height);
-        unsigned outGlMax = glMaxOfFbo(gOutFbo, width, height);
-        unsigned gameMax = glMaxOfFbo((GLuint)gameFbo, width, height);
-        gPixelStats = [NSString stringWithFormat:
-            @"mode=%.0f copyColor=%d colorTex=%d copyErr=%u outBlitErr=%u cmdErr=%@ "
-            @"inCenter=%u,%u,%u inMax=%u inGlMax=%u "
-            @"outCenter=%u,%u,%u outMax=%u outGlMax=%u "
-            @"depthCenter=%u,%u,%u depthMax=%u gameMax=%u",
-            u.debugMode,
-            (int)copyColor,
-            (int)colorTex,
-            (unsigned)copyErr,
-            (unsigned)outBlitErr,
-            cmdErr,
-            (unsigned)inPx[0], (unsigned)inPx[1], (unsigned)inPx[2], inMax, inGlMax,
-            (unsigned)outPx[0], (unsigned)outPx[1], (unsigned)outPx[2], outMax, outGlMax,
-            (unsigned)depthPx[0], (unsigned)depthPx[1], (unsigned)depthPx[2], depthMax,
-            gameMax];
+        gPixelStats = [NSString stringWithFormat:@"mode=%.0f copyColor=%d opaque=%d shadow=%d",
+            u.debugMode, (int)copyColor, (int)gOpaqueThisFrame, (int)gShadowThisFrame];
     }
-    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, prevDraw);
-    glBindFramebuffer(GL_READ_FRAMEBUFFER, prevRead);
+    return JNI_TRUE;
 }

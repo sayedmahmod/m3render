@@ -4,7 +4,6 @@ import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
-import org.spongepowered.asm.mixin.injection.ModifyArg;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 import com.mojang.blaze3d.platform.Window;
@@ -24,22 +23,6 @@ public class WindowMixin {
     private int framebufferHeight;
 
     /**
-     * Rides on Minecraft's first own window hint: it sits right after the
-     * defaults are set, and an argument hook does not clash with the
-     * redirects Sodium and Iris put on the window creation itself.
-     */
-    @ModifyArg(
-        method = "<init>",
-        at = @At(value = "INVOKE", target = "Lorg/lwjgl/glfw/GLFW;glfwWindowHint(II)V", ordinal = 0, remap = false),
-        index = 1,
-        require = 0
-    )
-    private int m3render$hiddenWindow(int value) {
-        HiddenClient.windowHints();
-        return value;
-    }
-
-    /**
      * macOS never makes a window larger than the screen, but nobody sees this
      * one: the picture keeps the size that was asked for, 4K for photos.
      */
@@ -51,8 +34,8 @@ public class WindowMixin {
         }
     }
 
-    @Inject(method = "onFramebufferResize", at = @At("HEAD"), cancellable = true)
-    private void m3render$keepSize(long window, int width, int height, CallbackInfo info) {
+    @Inject(method = {"onFramebufferResize", "onResize"}, at = @At("HEAD"), cancellable = true)
+    private void m3render$keepSize(int width, int height, CallbackInfo info) {
         if (HiddenClient.ACTIVE) {
             info.cancel();
         }

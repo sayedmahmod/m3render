@@ -348,8 +348,18 @@ static inline float3 acesMap(float3 x) {
 // below someone flying in the clouds.
 constant float kOpenSky = 0.999995;
 
+/** Depth as the lighting reads it, 0 near and 1 far; written by depthCopy. */
 static inline float unpackDepth(float4 enc) {
-    return dot(enc.rgb, float3(1.0, 1.0 / 255.0, 1.0 / 65025.0));
+    return enc.r;
+}
+
+/** The game keeps depth the other way round, 1 near and 0 far, in a texture of its own. */
+kernel void depthCopy(
+    depth2d<float, access::read> from [[texture(0)]],
+    texture2d<float, access::write> to [[texture(1)]],
+    uint2 gid [[thread_position_in_grid]]
+) {
+    to.write(float4(min(1.0 - from.read(gid), 0.99999994)), gid);
 }
 
 static inline float4x4 viewInv(constant Uniforms& u) {
@@ -7482,7 +7492,7 @@ kernel void lightScene(
         } else if (m < 6.5) {
             out = float3(1.0, 0.0, 1.0);
         } else if (m < 7.5) {
-            out = depthTex.sample(depthSampler, uv).rgb;
+            out = depthTex.sample(depthSampler, uv).rrr;
         } else if (m < 8.5) {
             if (sky) {
                 out = float3(0.0);

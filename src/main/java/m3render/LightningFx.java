@@ -81,7 +81,7 @@ public final class LightningFx {
         }
         long now = System.nanoTime();
         STRIKES.removeIf(strike -> strike.level != level || strike.age(now) > LIFE);
-        Vec3 cam = client.gameRenderer.getMainCamera().getPosition();
+        Vec3 cam = client.gameRenderer.mainCamera().position();
         farOff(level, cam, now);
         if (STRIKES.isEmpty()) {
             return;
@@ -190,7 +190,7 @@ public final class LightningFx {
             int branches = 9 + random.nextInt(8);
             for (int i = 0; i < branches; i++) {
                 float s = 0.10F + 0.80F * (i + random.nextFloat()) / branches;
-                int from = Mth.clamp(Math.round(s * n), 1, n - 4);
+                int from = Math.clamp(Math.round(s * n), 1, n - 4);
                 double length = height * (0.07 + 0.34 * Math.pow(random.nextDouble(), 1.7)) * (1.05 - 0.55 * s);
                 branch(path[from], path[Math.min(from + 6, n)].subtract(path[from - 1]).normalize(), length, 0.050F,
                     0.34F + 0.22F * random.nextFloat(), s, 1, random);
@@ -210,7 +210,7 @@ public final class LightningFx {
                 return;
             }
             length = Math.min(length, room / -dir.y);
-            int levels = Mth.clamp((int) Math.ceil(Math.log(length / 1.3) / Math.log(2.0)), 2, 6);
+            int levels = Math.clamp((int) Math.ceil(Math.log(length / 1.3) / Math.log(2.0)), 2, 6);
             Vec3[] path = wander(from, from.add(dir.scale(length)), levels, 0.13, random);
             int n = path.length - 1;
             for (int i = 0; i < n; i++) {
@@ -224,7 +224,7 @@ public final class LightningFx {
             }
             int more = 1 + random.nextInt(order == 1 ? 4 : 2);
             for (int i = 0; i < more; i++) {
-                int at = Mth.clamp((int) (n * (0.15 + 0.7 * random.nextDouble())), 1, n - 1);
+                int at = Math.clamp((int) (n * (0.15 + 0.7 * random.nextDouble())), 1, n - 1);
                 branch(path[at], path[at + 1].subtract(path[at - 1]).normalize(), length * (0.22 + 0.36 * random.nextDouble()),
                     radius * 0.62F, bright * 0.55F, depth + at / (float) n * (float) (length / 260.0), order + 1, random);
             }
@@ -241,9 +241,9 @@ public final class LightningFx {
                     Vec3 to = path[i + step];
                     double far = from.distanceTo(to) * rough;
                     path[i + step / 2] = from.lerp(to, 0.40 + 0.20 * random.nextDouble()).add(
-                        far * Mth.clamp(random.nextGaussian(), -1.7, 1.7),
-                        0.35 * far * Mth.clamp(random.nextGaussian(), -1.7, 1.7),
-                        far * Mth.clamp(random.nextGaussian(), -1.7, 1.7));
+                        far * Math.clamp(random.nextGaussian(), -1.7, 1.7),
+                        0.35 * far * Math.clamp(random.nextGaussian(), -1.7, 1.7),
+                        far * Math.clamp(random.nextGaussian(), -1.7, 1.7));
                 }
             }
             return path;
@@ -280,7 +280,7 @@ public final class LightningFx {
                 : 0.85F * (float) Math.exp(-first / 0.042F) + 0.15F * (float) Math.exp(-first / 0.11F) + 0.02F * main;
             float front = age / LEADER;
             // From blue white at the peak to a duller violet as the channel cools.
-            float cool = Mth.clamp((float) Math.exp(-main * 3.5F), 0.0F, 1.0F);
+            float cool = Math.clamp((float) Math.exp(-main * 3.5F), 0.0F, 1.0F);
             float red = Mth.lerp(cool, 0.52F, 0.78F);
             float green = Mth.lerp(cool, 0.71F, 0.66F);
             for (Piece piece : pieces) {

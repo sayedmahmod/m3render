@@ -1,16 +1,19 @@
 package m3render.mixin;
 
-import org.joml.Vector4f;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
+import com.llamalad7.mixinextras.sugar.Local;
+
 import m3render.Atmosphere;
+import m3render.Compat;
+import m3render.M3RenderMod;
 import m3render.M3Settings;
 import net.minecraft.client.Camera;
-import net.minecraft.client.renderer.FogParameters;
-import net.minecraft.client.renderer.FogRenderer;
+import net.minecraft.client.renderer.fog.FogData;
+import net.minecraft.client.renderer.fog.FogRenderer;
 import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.level.material.FogType;
@@ -30,35 +33,27 @@ import net.minecraft.world.level.material.FogType;
  */
 @Mixin(FogRenderer.class)
 public class FogRendererMixin {
-    @Inject(method = "setupFog", at = @At("RETURN"), cancellable = true)
-    private static void m3render$noWaterFog(
-        Camera camera,
-        FogRenderer.FogMode mode,
-        Vector4f color,
-        float renderDistance,
-        boolean isFoggy,
-        float partialTick,
-        CallbackInfoReturnable<FogParameters> info
-    ) {
-        if (!M3Settings.enabled || !M3Settings.relight || mode != FogRenderer.FogMode.FOG_TERRAIN) {
+    @Inject(method = "setupFog", at = @At("RETURN"))
+    private void m3render$noFog(CallbackInfoReturnable<FogData> info, @Local(argsOnly = true) Camera camera) {
+        if (!M3RenderMod.active() || !M3Settings.relight) {
             return;
         }
-        FogParameters fog = info.getReturnValue();
-        if (fog == null) {
-            return;
-        }
-        FogType fluid = camera.getFluidInCamera();
+        FogData fog = info.getReturnValue();
+        FogType fluid = Compat.fluid(camera);
         if (fluid == FogType.NONE) {
             Atmosphere.remember(fog);
             // Blindness and darkness close in as in vanilla.
-            if (camera.getEntity() instanceof LivingEntity living
+            if (camera.entity() instanceof LivingEntity living
                 && (living.hasEffect(MobEffects.BLINDNESS) || living.hasEffect(MobEffects.DARKNESS))) {
                 return;
             }
         } else if (fluid != FogType.WATER || M3Settings.underwater < 0.01F) {
             return;
         }
-        float far = Math.max(renderDistance, 32.0F) * 4.0F;
-        info.setReturnValue(new FogParameters(far * 0.9F, far, fog.shape(), fog.red(), fog.green(), fog.blue(), fog.alpha()));
+        float far = Math.max(fog.renderDistanceEnd, 32.0F) * 4.0F;
+        fog.environmentalStart = far * 0.9F;
+        fog.environmentalEnd = far;
+        fog.renderDistanceStart = far * 0.9F;
+        fog.renderDistanceEnd = far;
     }
 }

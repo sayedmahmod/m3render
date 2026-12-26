@@ -15,7 +15,7 @@ import net.minecraft.tags.FluidTags;
 import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
-import net.minecraft.world.level.block.BushBlock;
+import net.minecraft.world.level.block.VegetationBlock;
 import net.minecraft.world.level.block.CarpetBlock;
 import net.minecraft.world.level.block.RenderShape;
 import net.minecraft.world.level.block.SnowLayerBlock;
@@ -561,7 +561,7 @@ public final class VoxelGrid {
                             material = 255;
                         } else if (!state.getFluidState().isEmpty()) {
                             material = 128;
-                        } else if (state.getBlock() instanceof BushBlock) {
+                        } else if (state.getBlock() instanceof VegetationBlock) {
                             material = 64;
                             plantId = PlantModels.idOf(state);
                             if (plantId != 0) {
@@ -639,7 +639,7 @@ public final class VoxelGrid {
         // Crossed plant models occupy only a small, textured fraction of their
         // block. Keep them in the volume for dappled sun shadows, but don't let
         // the whole cube behave like a solid wall in AO or receiver lighting.
-        if (state.getBlock() instanceof BushBlock || isWaterPlant(state)) {
+        if (state.getBlock() instanceof VegetationBlock || isWaterPlant(state)) {
             return 72;
         }
         // A dusting of snow or a carpet is no cube: counted as one it shaded the
@@ -655,7 +655,7 @@ public final class VoxelGrid {
             // Water and lava dim a ray rather than stopping it.
             return 45;
         }
-        int block = state.getLightBlock();
+        int block = state.getLightDampening();
         if (block >= 15) {
             return 255;
         }

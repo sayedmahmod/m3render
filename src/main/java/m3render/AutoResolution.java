@@ -130,7 +130,8 @@ final class AutoResolution {
         if (limit > 0 && limit < UNLIMITED) {
             fps = Math.min(fps, limit);
         }
-        int refresh = client.getWindow().getRefreshRate();
+        var monitor = client.getWindow().findBestMonitor();
+        int refresh = monitor == null ? 0 : Math.round(monitor.currentMode().getRefreshRate());
         if (client.options.enableVsync().get() && refresh > 0) {
             fps = Math.min(fps, refresh);
         }

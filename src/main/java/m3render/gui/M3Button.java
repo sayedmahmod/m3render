@@ -1,15 +1,15 @@
 package m3render.gui;
 
-import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.client.gui.components.AbstractButton;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.narration.NarrationElementOutput;
+import net.minecraft.client.input.InputWithModifiers;
 import net.minecraft.network.chat.Component;
 
 /**
  * Flat panel button. Optionally drawn as selected, and optionally as a tab: no
  * box, readable text, and an accent bar under the open one.
  */
-public final class M3Button extends AbstractButton {
+public final class M3Button extends PanelButton {
     private final Runnable action;
     private boolean selected;
     private boolean tab;
@@ -36,12 +36,12 @@ public final class M3Button extends AbstractButton {
     }
 
     @Override
-    public void onPress() {
+    public void onPress(InputWithModifiers input) {
         action.run();
     }
 
     @Override
-    protected void renderWidget(GuiGraphics graphics, int mouseX, int mouseY, float delta) {
+    void draw(GuiGraphicsExtractor graphics) {
         int x = getX();
         int y = getY();
         int w = getWidth();
@@ -59,7 +59,7 @@ public final class M3Button extends AbstractButton {
                 graphics.fill(x, y + h - 2, x + w, y + h, 0xFF6FA8C8);
             }
             int color = selected || hot ? 0xFFFFFFFF : 0xFFB4BCC4;
-            graphics.drawString(font, text, x + (w - font.width(text)) / 2, textY - 1, color, true);
+            graphics.text(font, text, x + (w - font.width(text)) / 2, textY - 1, color, true);
             return;
         }
         int base = selected ? accent : (isHovered() && active ? 0xFF2C3238 : 0xFF1A1D21);
@@ -69,7 +69,7 @@ public final class M3Button extends AbstractButton {
         graphics.fill(x, y, x + 1, y + h, 0xFF2E3338);
         graphics.fill(x + w - 1, y, x + w, y + h, 0xFF2E3338);
         int color = active ? (selected ? 0xFFFFFFFF : 0xFFCFD5DB) : 0xFF6A7076;
-        graphics.drawString(font, text, x + (w - font.width(text)) / 2, textY, color, false);
+        graphics.text(font, text, x + (w - font.width(text)) / 2, textY, color, false);
     }
 
     @Override

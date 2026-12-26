@@ -3,7 +3,7 @@ package m3render.mixin;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Pseudo;
 import org.spongepowered.asm.mixin.injection.At;
-import org.spongepowered.asm.mixin.injection.Redirect;
+import org.spongepowered.asm.mixin.injection.ModifyVariable;
 
 /**
  * Sodium leaves out every chunk section that lies further below the camera than
@@ -14,11 +14,7 @@ import org.spongepowered.asm.mixin.injection.Redirect;
 @Pseudo
 @Mixin(targets = "net.caffeinemc.mods.sodium.client.render.chunk.occlusion.OcclusionCuller", remap = false)
 public class SodiumOcclusionCullerMixin {
-    @Redirect(
-        method = "isWithinRenderDistance",
-        at = @At(value = "INVOKE", target = "Ljava/lang/Math;abs(F)F"),
-        require = 0
-    )
+    @ModifyVariable(method = "isWithinCylinderDistance", at = @At("HEAD"), argsOnly = true, ordinal = 1, require = 0)
     private static float m3render$anyHeight(float height) {
         return 0.0F;
     }

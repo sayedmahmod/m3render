@@ -1,20 +1,18 @@
 package m3render;
 
 import java.io.IOException;
-import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Locale;
-
-import org.lwjgl.BufferUtils;
-import org.lwjgl.opengl.GL11C;
-import org.lwjgl.opengl.GL30C;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.platform.NativeImage;
+import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.renderpearl.api.buffers.GpuBuffer;
+import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 
 import net.minecraft.client.Minecraft;
 
@@ -93,56 +91,39 @@ public final class DebugDump {
         return dir(client).resolve(filePrefix + name);
     }
 
-    private static ByteBuffer scratch;
-
     /**
-     * Reads the render target straight off the FBO with glReadPixels.
-     * Screenshot.takeScreenshot goes through RenderSystem.bindTexture, whose
-     * GlStateManager cache the native Metal pass invalidates, so it hands back
-     * a stale texture instead of what we just blitted.
+     * Copies the frame as it stands and writes it once the GPU got there, a
+     * frame or two later. The file keeps the name and prefix of this moment.
      */
     public static void saveShot(Minecraft client, String name) {
-        RenderTarget target = client.getMainRenderTarget();
+        RenderTarget target = client.gameRenderer.mainRenderTarget();
         int width = target.width;
         int height = target.height;
         if (width <= 0 || height <= 0) {
             return;
         }
-        int bytes = width * height * 4;
-        if (scratch == null || scratch.capacity() < bytes) {
-            scratch = BufferUtils.createByteBuffer(bytes);
-        }
-        scratch.clear();
-        int prevRead = GL11C.glGetInteger(GL30C.GL_READ_FRAMEBUFFER_BINDING);
-        int prevPack = GL11C.glGetInteger(GL11C.GL_PACK_ALIGNMENT);
-        GL30C.glBindFramebuffer(GL30C.GL_READ_FRAMEBUFFER, target.frameBufferId);
-        GL11C.glReadBuffer(GL30C.GL_COLOR_ATTACHMENT0);
-        GL11C.glPixelStorei(GL11C.GL_PACK_ALIGNMENT, 1);
-        GL11C.glReadPixels(0, 0, width, height, GL11C.GL_RGBA, GL11C.GL_UNSIGNED_BYTE, scratch);
-        GL11C.glPixelStorei(GL11C.GL_PACK_ALIGNMENT, prevPack);
-        GL30C.glBindFramebuffer(GL30C.GL_READ_FRAMEBUFFER, prevRead);
-        NativeImage image = new NativeImage(width, height, false);
-        for (int y = 0; y < height; y++) {
-            int row = y * width * 4;
-            int dstY = height - 1 - y;
-            for (int x = 0; x < width; x++) {
-                int i = row + x * 4;
-                int r = scratch.get(i) & 255;
-                int g = scratch.get(i + 1) & 255;
-                int b = scratch.get(i + 2) & 255;
-                image.setPixel(x, dstY, 0xFF000000 | (r << 16) | (g << 8) | b);
+        Path path = file(client, name);
+        GpuBuffer buffer = RenderSystem.getDevice().createBuffer(() -> "m3render shot",
+            GpuBuffer.USAGE_MAP_READ | GpuBuffer.USAGE_COPY_DST, (long) width * height * 4);
+        Compat.copyToBuffer(target.getColorTexture(), buffer);
+        RenderSystem.queueFencedTask(() -> {
+            try (NativeImage image = new NativeImage(width, height, false)) {
+                try (GpuBufferSlice.MappedView read = buffer.map(true, false)) {
+                    for (int y = 0; y < height; y++) {
+                        for (int x = 0; x < width; x++) {
+                            image.setPixelABGR(x, height - 1 - y, read.data().getInt((x + y * width) * 4) | 0xFF000000);
+                        }
+                    }
+                }
+                Files.createDirectories(path.getParent());
+                image.writeToFile(path);
+                LOGGER.info("debug wrote {}", path.getFileName());
+            } catch (IOException error) {
+                LOGGER.error("debug save failed {}", name, error);
+            } finally {
+                buffer.close();
             }
-        }
-        try {
-            Path path = dir(client).resolve(filePrefix + name);
-            Files.createDirectories(path.getParent());
-            image.writeToFile(path);
-            LOGGER.info("debug wrote {}", path.getFileName());
-        } catch (IOException error) {
-            LOGGER.error("debug save failed {}", name, error);
-        } finally {
-            image.close();
-        }
+        });
     }
 
     /** Arms the end-of-frame capture; 'done' is written once that lands. */
@@ -206,15 +187,17 @@ public final class DebugDump {
         }
         wantFinal = false;
         saveShot(client, "20_final.png");
-        finish(client, pendingInfo == null ? "" : pendingInfo);
+        String info = pendingInfo == null ? "" : pendingInfo;
         pendingInfo = null;
+        Path infoPath = file(client, "info.txt");
+        Path donePath = file(client, "done");
+        // Tasks run in order, so every image is on disk when this one comes.
+        RenderSystem.queueFencedTask(() -> finish(client, infoPath, donePath, info));
     }
 
-    public static void finish(Minecraft client, String info) {
+    private static void finish(Minecraft client, Path infoPath, Path donePath, String info) {
         Path folder = dir(client);
         try {
-            Path infoPath = folder.resolve(filePrefix + "info.txt");
-            Path donePath = folder.resolve(filePrefix + "done");
             Files.createDirectories(infoPath.getParent());
             Files.writeString(infoPath, info);
             Files.deleteIfExists(folder.resolve("request"));

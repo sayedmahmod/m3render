@@ -8,11 +8,15 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import org.joml.Vector3fc;
+
+import com.mojang.renderpearl.api.textures.GpuTexture;
+
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.renderer.block.model.BakedQuad;
-import net.minecraft.client.renderer.texture.AbstractTexture;
-import net.minecraft.client.renderer.texture.TextureAtlas;
-import net.minecraft.client.resources.model.BakedModel;
+import net.minecraft.client.model.geom.builders.UVPair;
+import net.minecraft.client.renderer.block.dispatch.BlockStateModel;
+import net.minecraft.client.renderer.block.dispatch.BlockStateModelPart;
+import net.minecraft.client.resources.model.geometry.BakedQuad;
 import net.minecraft.core.Direction;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.block.Blocks;
@@ -46,8 +50,8 @@ public final class PlantModels {
     private static final List<float[]> QUADS = new ArrayList<>();
     private static int quadCount;
     private static boolean tableDirty = true;
-    private static BakedModel sentinel;
-    private static int atlasId = -1;
+    private static BlockStateModel sentinel;
+    private static GpuTexture atlas;
     private static int generation;
 
     private PlantModels() {
@@ -83,21 +87,23 @@ public final class PlantModels {
 
     /**
      * Keeps the atlas and the model table in step with the loaded resources.
-     * Runs on the render thread, where the GL context is current.
+     * Runs on the render thread.
      */
     public static void update(Minecraft client) {
-        if (client.getOverlay() != null) {
+        if (client.gui.overlay() != null) {
             // A resource reload is in flight; models and atlas are half swapped.
             return;
         }
-        BakedModel probe = client.getBlockRenderer().getBlockModel(Blocks.POPPY.defaultBlockState());
-        AbstractTexture atlas = client.getTextureManager().getTexture(TextureAtlas.LOCATION_BLOCKS);
-        int texId = atlas.getId();
-        if (probe != sentinel || texId != atlasId) {
+        BlockStateModel probe = client.getModelManager().getBlockStateModelSet().get(Blocks.POPPY.defaultBlockState());
+        GpuTexture texture = Compat.blockAtlas(client);
+        if (texture == null) {
+            return;
+        }
+        if (probe != sentinel || texture != atlas) {
             boolean reload = sentinel != null;
             sentinel = probe;
-            atlasId = texId;
-            MetalBackend.uploadAtlas(texId);
+            atlas = texture;
+            MetalBackend.uploadAtlas(texture);
             if (reload) {
                 synchronized (LOCK) {
                     IDS.clear();
@@ -123,7 +129,7 @@ public final class PlantModels {
     public static String stats() {
         synchronized (LOCK) {
             return "models=" + QUADS.size() + " quads=" + quadCount + " states=" + IDS.size()
-                + " atlas=" + atlasId + " generation=" + generation;
+                + " atlas=" + (atlas == null ? "none" : atlas.getWidth(0) + "x" + atlas.getHeight(0)) + " generation=" + generation;
         }
     }
 
@@ -143,31 +149,27 @@ public final class PlantModels {
     }
 
     private static float[] bake(BlockState state) {
-        BakedModel model = Minecraft.getInstance().getBlockRenderer().getBlockModel(state);
-        if (model == null) {
-            return null;
-        }
-        List<BakedQuad> all = new ArrayList<>(model.getQuads(state, null, RandomSource.create(42L)));
-        for (Direction side : Direction.values()) {
-            all.addAll(model.getQuads(state, side, RandomSource.create(42L)));
+        BlockStateModel model = Minecraft.getInstance().getModelManager().getBlockStateModelSet().get(state);
+        List<BlockStateModelPart> parts = new ArrayList<>();
+        model.collectParts(RandomSource.create(42L), parts);
+        List<BakedQuad> all = new ArrayList<>();
+        for (BlockStateModelPart part : parts) {
+            all.addAll(part.getQuads(null));
+            for (Direction side : Direction.values()) {
+                all.addAll(part.getQuads(side));
+            }
         }
         // Crossed models draw every plane twice, once per facing. The alpha
         // test treats both the same, so keep one of each.
         Set<String> seen = new HashSet<>();
         List<float[]> kept = new ArrayList<>();
         for (BakedQuad quad : all) {
-            int[] v = quad.getVertices();
-            int stride = v.length / 4;
-            if (stride < 6) {
-                continue;
-            }
             float[][] pos = new float[4][];
             String[] keys = new String[4];
             for (int k = 0; k < 4; k++) {
-                int b = k * stride;
+                Vector3fc at = quad.position(k);
                 pos[k] = new float[] {
-                    Float.intBitsToFloat(v[b]), Float.intBitsToFloat(v[b + 1]), Float.intBitsToFloat(v[b + 2]),
-                    Float.intBitsToFloat(v[b + 4]), Float.intBitsToFloat(v[b + 5])
+                    at.x(), at.y(), at.z(), UVPair.unpackU(quad.packedUV(k)), UVPair.unpackV(quad.packedUV(k))
                 };
                 keys[k] = Math.round(pos[k][0] * 256) + "," + Math.round(pos[k][1] * 256) + ","
                     + Math.round(pos[k][2] * 256);

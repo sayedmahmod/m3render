@@ -24,7 +24,7 @@ public abstract class OptionsSubScreenMixin extends Screen {
             return;
         }
         this.addRenderableWidget(Button.builder(Component.literal("Metal Shaders..."), button -> {
-            this.minecraft.setScreen(new M3ShaderOptionsScreen(this));
+            this.minecraft.gui.setScreen(new M3ShaderOptionsScreen(this));
         }).bounds(this.width / 2 - 155, this.height - 51, 150, 20).build());
     }
 }

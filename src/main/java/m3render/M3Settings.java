@@ -231,8 +231,6 @@ public final class M3Settings {
     public static float surfDebugTrigger = -1.0F;
     /** Shader lab only, never saved: bit mask of passes and shader parts to skip, to time them. */
     public static int perfSkip = 0;
-    /** Shader lab only, never saved: the old serial GL/Metal hand-off (glFinish, wait for completion), to compare. */
-    public static boolean strictSync = false;
     /** Depth of the stone relief on cobblestone in texels (0..2). */
     public static float stoneRelief = 1.0F;
     /** Joint depth on stone bricks in texels (0..2). */
@@ -599,7 +597,6 @@ public final class M3Settings {
         // Only a lab override carries this; the saved file never does.
         surfDebugTrigger = getFloat(json, "surfDebugTrigger", -1.0F);
         perfSkip = getInt(json, "perfSkip", 0);
-        strictSync = getBool(json, "strictSync", false);
         stoneRelief = Math.max(0.0F, Math.min(2.0F, getFloat(json, "stoneRelief", stoneRelief)));
         reliefStoneBricks = Math.max(0.0F, Math.min(2.0F, getFloat(json, "reliefStoneBricks", reliefStoneBricks)));
         reliefBricks = Math.max(0.0F, Math.min(2.0F, getFloat(json, "reliefBricks", reliefBricks)));

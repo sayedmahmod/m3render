@@ -1,8 +1,20 @@
 plugins {
-    id "net.fabricmc.fabric-loom-remap" version "${loom_version}"
+    id "net.fabricmc.fabric-loom" version "${loom_version}"
 }
 
-version = project.mod_version
+// Minecraft line this jar is for: 26.4 (also runs on 26.4.1) or 26.3.
+// Build the other one with ./gradlew build -Pmc=26.3
+def lines = [
+    "26.4": [minecraft: "26.4.1", fabricApi: "0.170.1+26.4.1", range: ">=26.4- <26.5-"],
+    "26.3": [minecraft: "26.3", fabricApi: "0.170.0+26.3", range: ">=26.3- <26.4-"],
+]
+def line = lines[project.mc]
+if (line == null) {
+    throw new GradleException("unknown Minecraft line " + project.mc)
+}
+
+version = "${project.mod_version}+mc${project.mc}"
+layout.buildDirectory = file("build/${project.mc}")
 group = project.maven_group
 
 repositories {
@@ -11,11 +23,12 @@ repositories {
 }
 
 dependencies {
-    minecraft "com.mojang:minecraft:${project.minecraft_version}"
-    mappings loom.officialMojangMappings()
-    modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
-    modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
+    minecraft "com.mojang:minecraft:${line.minecraft}"
+    implementation "net.fabricmc:fabric-loader:${project.loader_version}"
+    implementation "net.fabricmc.fabric-api:fabric-api:${line.fabricApi}"
 }
+
+sourceSets.main.java.srcDir "src/compat/${project.mc}/java"
 
 def nativeOut = layout.buildDirectory.dir("generated/natives")
 def nativeJavaHome = providers.environmentVariable("JAVA_HOME").getOrElse(System.getProperty("java.home"))
@@ -32,8 +45,9 @@ processResources {
     dependsOn compileNative
     def ver = project.version
     inputs.property "version", ver
+    inputs.property "range", line.range
     filesMatching("fabric.mod.json") {
-        expand "version": ver
+        expand "version": ver, "minecraft": line.range
     }
     from(nativeOut) {
         into "natives/darwin-aarch64"
@@ -42,10 +56,13 @@ processResources {
 }
 
 tasks.withType(JavaCompile).configureEach {
-    it.options.release = 21
+    // On exFAT, macOS writes ._* files next to the class files and Gradle fails to remove them.
+    options.incremental = false
+    it.options.release = 25
+    it.options.compilerArgs += ["-Xmaxerrs", "5000"]
 }
 
 java {
-    sourceCompatibility = JavaVersion.VERSION_21
-    targetCompatibility = JavaVersion.VERSION_21
+    sourceCompatibility = JavaVersion.VERSION_25
+    targetCompatibility = JavaVersion.VERSION_25
 }

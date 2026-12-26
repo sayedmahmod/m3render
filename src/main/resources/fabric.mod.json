@@ -3,7 +3,7 @@
   "id": "m3render",
   "version": "${version}",
   "name": "M3 Render",
-  "description": "Apple Silicon Metal post-process. Native .metal kernels, no GLSL and no Iris pack.",
+  "description": "Native Metal lighting for Apple Silicon Macs: sun, sky, water, clouds and weather. Runs next to the Vulkan renderer, no Iris pack.",
   "authors": ["m3render"],
   "license": "MIT",
   "environment": "client",
@@ -12,9 +12,9 @@
   },
   "mixins": ["m3render.mixins.json"],
   "depends": {
-    "fabricloader": ">=0.16.0",
-    "minecraft": "~1.21.4",
-    "java": ">=21",
+    "fabricloader": ">=0.20.0",
+    "minecraft": "${minecraft}",
+    "java": ">=25",
     "fabric-api": "*"
   }
 }

@@ -2,13 +2,13 @@ package m3render.gui;
 
 import java.util.function.Consumer;
 
-import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.client.gui.components.AbstractButton;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.narration.NarrationElementOutput;
+import net.minecraft.client.input.InputWithModifiers;
 import net.minecraft.network.chat.Component;
 
 /** On/off row styled like {@link M3Slider}, so a panel column stays uniform. */
-public final class M3Toggle extends AbstractButton {
+public final class M3Toggle extends PanelButton {
     private static final int TRACK = 0xFF1A1D21;
     private static final int BORDER = 0xFF2E3338;
     private static final int ON = 0xFF3C6E8F;
@@ -26,7 +26,7 @@ public final class M3Toggle extends AbstractButton {
     }
 
     @Override
-    public void onPress() {
+    public void onPress(InputWithModifiers input) {
         state = !state;
         apply.accept(state);
     }
@@ -36,7 +36,7 @@ public final class M3Toggle extends AbstractButton {
     }
 
     @Override
-    protected void renderWidget(GuiGraphics graphics, int mouseX, int mouseY, float delta) {
+    void draw(GuiGraphicsExtractor graphics) {
         int x = getX();
         int y = getY();
         int w = getWidth();
@@ -48,7 +48,7 @@ public final class M3Toggle extends AbstractButton {
         graphics.fill(x + w - 1, y, x + w, y + h, BORDER);
         var font = net.minecraft.client.Minecraft.getInstance().font;
         int textY = y + (h - font.lineHeight) / 2 + 1;
-        graphics.drawString(font, label, x + 5, textY, 0xFFE8EAEC, false);
+        graphics.text(font, label, x + 5, textY, 0xFFE8EAEC, false);
         // A small pill on the right rather than the word "ON": at a glance the
         // column of pills reads as the current state of the whole tab.
         int pillW = 22;
