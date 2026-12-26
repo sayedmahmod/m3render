@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.1 (2026-12-26)
+
+For Minecraft 26.4.1, 26.4 and 26.3.
+
+- Fixed white slivers and black dashes between the blocks of a dirt path. The carved surfaces of neighbouring blocks did not meet, so the background showed through the gaps. Minecraft 1.21.4 was not affected.
+
 ## 1.1.0 (2026-12-26)
 
 M3 Render now runs on Minecraft 26.4.1, 26.4 and 26.3. There is one file for 26.4 and 26.4.1 and one for 26.3. The file for 1.21.4 is still version 1.0.0.
