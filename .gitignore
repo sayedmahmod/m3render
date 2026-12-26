@@ -1,0 +1,24 @@
+# Build output
+.gradle/
+build/
+bin/
+out/
+*.class
+
+# Local Minecraft instances (worlds, logs, debug captures)
+play-instance/
+lab-instance/
+run/
+
+# Python
+.venv*/
+__pycache__/
+
+# macOS / exFAT metadata
+.DS_Store
+._*
+
+# IDE
+.idea/
+*.iml
+.vscode/

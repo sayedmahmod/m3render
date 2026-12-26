@@ -1,0 +1,4 @@
+# Short first run in a freshly started client. The tour ends in a thunderstorm,
+# so the world loads raining; in the first run of a fresh client the ground can
+# stay wet despite #puddles-reset. A second run is dry.
+warmup|time set day;weather clear 1000000;#wait 200;#puddles-reset;tp @s -1485.3 100 -941.3 302 8;#wait 100

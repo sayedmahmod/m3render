@@ -1,0 +1,51 @@
+plugins {
+    id "net.fabricmc.fabric-loom-remap" version "${loom_version}"
+}
+
+version = project.mod_version
+group = project.maven_group
+
+repositories {
+    maven { url = "https://maven.fabricmc.net/" }
+    mavenCentral()
+}
+
+dependencies {
+    minecraft "com.mojang:minecraft:${project.minecraft_version}"
+    mappings loom.officialMojangMappings()
+    modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
+    modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
+}
+
+def nativeOut = layout.buildDirectory.dir("generated/natives")
+def nativeJavaHome = providers.environmentVariable("JAVA_HOME").getOrElse(System.getProperty("java.home"))
+
+tasks.register("compileNative", Exec) {
+    onlyIf { org.gradle.internal.os.OperatingSystem.current().isMacOsX() }
+    inputs.files("native/m3metal.mm", "native/Shaders.metal", "native/build.sh")
+    outputs.dir(nativeOut)
+    environment "JAVA_HOME", nativeJavaHome
+    commandLine "bash", "native/build.sh", nativeOut.get().asFile.absolutePath
+}
+
+processResources {
+    dependsOn compileNative
+    def ver = project.version
+    inputs.property "version", ver
+    filesMatching("fabric.mod.json") {
+        expand "version": ver
+    }
+    from(nativeOut) {
+        into "natives/darwin-aarch64"
+        exclude "._*"
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    it.options.release = 21
+}
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_21
+    targetCompatibility = JavaVersion.VERSION_21
+}

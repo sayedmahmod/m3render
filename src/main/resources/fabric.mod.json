@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "id": "m3render",
+  "version": "${version}",
+  "name": "M3 Render",
+  "description": "Apple Silicon Metal post-process. Native .metal kernels, no GLSL and no Iris pack.",
+  "authors": ["m3render"],
+  "license": "MIT",
+  "environment": "client",
+  "entrypoints": {
+    "client": ["m3render.M3RenderMod"]
+  },
+  "mixins": ["m3render.mixins.json"],
+  "depends": {
+    "fabricloader": ">=0.16.0",
+    "minecraft": "~1.21.4",
+    "java": ">=21",
+    "fabric-api": "*"
+  }
+}

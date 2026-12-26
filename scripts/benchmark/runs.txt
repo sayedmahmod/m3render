@@ -1,0 +1,8 @@
+# Label|shader-lab run id (lab-instance/m3render-debug/shader-lab/<id>)
+# Benchmark of 25 September 2026, see docs/benchmark.md.
+Vanilla (Sodium)|20260925-074345-208006
+Complementary r5.8.1|20260925-075059-815088
+M3 LOW|20260925-095615-877168
+M3 MEDIUM|20260925-095951-606323
+M3 HIGH|20260925-100327-346956
+M3 ULTRA|20260925-100703-066284

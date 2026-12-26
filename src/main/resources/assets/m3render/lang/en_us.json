@@ -1,0 +1,6 @@
+{
+  "key.m3render.toggle": "Toggle Metal Shaders",
+  "key.m3render.menu": "Metal Shader Menu",
+  "key.m3render.dump": "Dump Metal Debug Frames",
+  "key.m3render.surf": "Send In a Surf Set"
+}

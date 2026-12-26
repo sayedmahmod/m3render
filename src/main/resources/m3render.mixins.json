@@ -1,0 +1,34 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "m3render.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "client": [
+    "GameRendererMixin",
+    "GameRendererAccessor",
+    "LightTextureAccessor",
+    "LightTextureMixin",
+    "LevelRendererMixin",
+    "EntityRenderDispatcherMixin",
+    "EntityRendererMixin",
+    "LivingEntityRendererMixin",
+    "PlayerRendererMixin",
+    "RenderTargetMixin",
+    "OptionsSubScreenMixin",
+    "ClientPacketListenerMixin",
+    "ParticleEngineMixin",
+    "CameraMixin",
+    "LevelLightEngineMixin",
+    "FogRendererMixin",
+    "WeatherEffectRendererMixin",
+    "NativeImageMixin",
+    "TextureAtlasMixin",
+    "GLXMixin",
+    "WindowMixin",
+    "LightningBoltRendererMixin",
+    "SodiumOcclusionCullerMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

@@ -1,0 +1,20 @@
+# Benchmark tour through the world `tour` in lab-instance (seed hyperreal-2026). Eye height, FOV 70.
+# The first scene builds the villa with the pool. Rain scenes come last, so the
+# first scene waits for the rain to fade before it dries the ground.
+villa_pool|time set day;weather clear 1000000;#wait 200;#puddles-reset;tp @s -1485.3 100 -941.3 302 8;#wait 200;fill -1489 100 -945 -1463 135 -923 air;fill -1486 70 -942 -1466 98 -926 white_concrete replace air;fill -1486 70 -942 -1466 98 -926 white_concrete replace #minecraft:leaves;fill -1486 70 -942 -1466 98 -926 white_concrete replace #minecraft:logs;fill -1486 99 -942 -1466 99 -926 smooth_quartz;fill -1485 94 -941 -1475 99 -931 smooth_quartz;fill -1484 95 -940 -1476 99 -932 water;setblock -1482 94 -936 sea_lantern;setblock -1478 94 -936 sea_lantern;fill -1485 99 -930 -1475 99 -927 birch_planks;fill -1486 100 -942 -1486 100 -926 glass_pane;fill -1486 100 -942 -1467 100 -942 glass_pane;fill -1486 100 -926 -1475 100 -926 glass_pane;fill -1474 100 -926 -1467 100 -926 azalea_leaves[persistent=true];fill -1474 100 -941 -1466 103 -927 white_concrete hollow;fill -1474 100 -940 -1474 102 -928 glass;fill -1473 100 -941 -1468 102 -941 glass;setblock -1470 103 -934 sea_lantern;setblock -1470 103 -930 sea_lantern;setblock -1470 103 -938 sea_lantern;fill -1477 104 -942 -1466 104 -926 smooth_quartz;fill -1479 104 -937 -1467 108 -929 white_concrete hollow;fill -1479 105 -936 -1479 107 -930 glass;fill -1478 105 -937 -1468 107 -937 glass;setblock -1473 108 -933 sea_lantern;fill -1481 109 -939 -1465 109 -927 smooth_quartz_slab;fill -1466 100 -941 -1466 108 -927 stripped_dark_oak_wood;fill -1474 104 -942 -1466 104 -942 stripped_dark_oak_wood;setblock -1476 100 -942 potted_bamboo;setblock -1486 101 -942 lantern;fill -1483 100 -929 -1480 100 -928 air;kill @e[type=item];#wait 100
+villa_view|tp @s -1475.5 100 -928.5 110 6;#wait 40
+villa_shade|tp @s -1476.5 100 -940.5 0 5;#wait 40
+village_fields|tp @s -3456.5 67 -991.5 90 4;#wait 200
+village_pond|tp @s -3456.5 67 -991.5 0 10;#wait 40
+village_street|tp @s -3456.5 67 -991.5 180 3;#wait 40
+village_well|tp @s -3456.5 67 -991.5 270 3;#wait 40
+savanna_village|tp @s -1567.5 63 -1551.5 270 3;#wait 200
+savanna_hills|tp @s -1567.5 63 -1551.5 200 3;#wait 40
+forest|tp @s -1457.5 108 -935.5 270 3;#wait 200
+sky_clouds|tp @s -3456.5 67 -991.5 90 -14;#wait 60
+sky_sunset|time set 12200;tp @s -1480.5 100 -935.5 200 -16;#wait 200
+sky_sunset_sea|tp @s -1475.5 100 -928.5 90 -4;#wait 40
+village_rain|time set day;weather rain 1000000;tp @s -3456.5 67 -991.5 180 3;#wait 1200
+villa_rain|tp @s -1485.3 100 -941.3 302 8;#wait 200
+forest_rain|tp @s -1457.5 108 -935.5 270 3;#wait 100
+sky_storm|weather thunder 1000000;tp @s -3456.5 67 -991.5 180 -10;#wait 100
