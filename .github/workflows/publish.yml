@@ -1,0 +1,126 @@
+# Sends the jars of a GitHub release to Modrinth, CurseForge and Nexus Mods.
+# It builds nothing: the sites get exactly the files that were tested and
+# attached to the release. See "Veröffentlichen" in docs/KNOWLEDGE.md.
+name: Publish
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag, for example v1.1.0
+        required: true
+      line:
+        description: Minecraft line
+        type: choice
+        options: [all, "26.4", "26.3"]
+        default: all
+      modrinth:
+        type: boolean
+        default: true
+      curseforge:
+        type: boolean
+        default: true
+      nexus:
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include:
+          # nexus: the file ID from "Advanced" in the Files tab of the mod page.
+          - line: "26.3"
+            games: "26.3"
+            versions: "26.3"
+            java: "25"
+            nexus: ""
+          - line: "26.4"
+            games: "26.4 and 26.4.1"
+            versions: |
+              26.4
+              26.4.1
+            java: "25"
+            nexus: ""
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+      LINE: ${{ matrix.line }}
+      HAS_MODRINTH: ${{ secrets.MODRINTH_TOKEN != '' }}
+      HAS_CURSEFORGE: ${{ secrets.CURSEFORGE_TOKEN != '' }}
+      HAS_NEXUS: ${{ secrets.NEXUSMODS_API_KEY != '' && matrix.nexus != '' }}
+    steps:
+      - name: Get the release
+        id: get
+        if: github.event_name == 'release' || inputs.line == 'all' || inputs.line == matrix.line
+        run: |
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body --jq .body > notes.md
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir files --pattern "m3render-*+mc$LINE.jar"
+          jar=$(basename files/*.jar)
+          version=${jar#m3render-}
+          version=${version%.jar}
+          (cd files && zip -q "../${jar%.jar}.zip" "$jar")
+          {
+            echo "jar=files/$jar"
+            echo "zip=${jar%.jar}.zip"
+            echo "version=$version"
+            echo "mod=${version%+*}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Modrinth
+        if: steps.get.outputs.jar && env.HAS_MODRINTH == 'true' && (github.event_name == 'release' || inputs.modrinth) && !cancelled()
+        uses: Kira-NT/mc-publish@c23376546a97f5ba7984e94445da359459b14419 # v3.3.2
+        with:
+          modrinth-id: m3render
+          modrinth-token: ${{ secrets.MODRINTH_TOKEN }}
+          files: ${{ steps.get.outputs.jar }}
+          name: M3 Render ${{ steps.get.outputs.mod }} for Minecraft ${{ matrix.games }}
+          version: ${{ steps.get.outputs.version }}
+          version-type: release
+          changelog-file: notes.md
+          loaders: fabric
+          game-versions: ${{ matrix.versions }}
+          game-version-filter: releases
+          java: ${{ matrix.java }}
+          dependencies: |
+            fabric-api(required){modrinth:P7dR8mSH}
+            sodium(optional){modrinth:AANobbMI}
+
+      - name: CurseForge
+        if: steps.get.outputs.jar && env.HAS_CURSEFORGE == 'true' && (github.event_name == 'release' || inputs.curseforge) && !cancelled()
+        uses: Kira-NT/mc-publish@c23376546a97f5ba7984e94445da359459b14419 # v3.3.2
+        with:
+          curseforge-id: 1906096
+          curseforge-token: ${{ secrets.CURSEFORGE_TOKEN }}
+          files: ${{ steps.get.outputs.jar }}
+          name: M3 Render ${{ steps.get.outputs.mod }} for Minecraft ${{ matrix.games }}
+          version: ${{ steps.get.outputs.version }}
+          version-type: release
+          changelog-file: notes.md
+          loaders: fabric
+          game-versions: ${{ matrix.versions }}
+          game-version-filter: releases
+          java: ${{ matrix.java }}
+          dependencies: |
+            fabric-api(required){curseforge:306612}
+            sodium(optional){curseforge:394468}
+
+      - name: Nexus Mods
+        if: steps.get.outputs.jar && env.HAS_NEXUS == 'true' && (github.event_name == 'release' || inputs.nexus) && !cancelled()
+        uses: Nexus-Mods/upload-action@98532f7670c27cbecc78fae03fa3e278147827e2 # v1.0.0-beta.11
+        with:
+          api_key: ${{ secrets.NEXUSMODS_API_KEY }}
+          file_id: ${{ matrix.nexus }}
+          filename: ${{ steps.get.outputs.zip }}
+          version: ${{ steps.get.outputs.mod }}
+          display_name: M3 Render for Minecraft ${{ matrix.games }}
+          description: For Minecraft ${{ matrix.games }} with Fabric. Unzip, then put the jar into your mods folder.
+          archive_existing_version: true

@@ -16,7 +16,7 @@ Stand: 26. Dezember 2026. Diese Datei ist der Einstieg für jeden neuen Chat ohn
 
 ## Was das Projekt ist
 
-Fabric-Client-Mod für Minecraft **1.21.4** (Mojang-Mappings, Fabric 0.16.14, Sodium, Iris installiert aber aus) auf einem MacBook M3 Pro. Minecraft rastert die Welt weiter mit OpenGL/Sodium. Danach übernimmt **Metal Compute** die komplette Beleuchtung: Schatten, AO, GI, Himmel, Wolken, Wasser, Explosionen, Bloom und Tonemapping. Kein Iris-GLSL-Pack.
+Fabric-Client-Mod für Minecraft **26.4.1, 26.4, 26.3** (Vulkan, siehe „Minecraft 26.x“) und **1.21.4** (Mojang-Mappings, Fabric 0.16.14, Sodium, Iris installiert aber aus) auf einem MacBook M3 Pro. Minecraft rastert die Welt weiter mit OpenGL/Sodium. Danach übernimmt **Metal Compute** die komplette Beleuchtung: Schatten, AO, GI, Himmel, Wolken, Wasser, Explosionen, Bloom und Tonemapping. Kein Iris-GLSL-Pack.
 
 Ablauf pro Frame:
 
@@ -91,6 +91,46 @@ Neue Werte brauchen drei Stellen: `params[]` in `PostPipeline.fillParams`, das F
 - 585–592 `boltData`, 593/594 `boltKind` (hellster Blitz, `LightningFx`), 595 `rainHaze`, 596 `lampGlow`. 597–599 frei.
 - Nur in `m3metal.mm` gefüllt (`prepareSky`), nicht aus `params[]`: `skyPhase`, `skyWhole`, `skyFull`, `skyKeep`, `skyMirror`.
 - Prüft ein neuer Shaderzweig Regen, Nässe, Unterwasser, Ray Tracing, Surf, Explosionen oder Meer, dann über die Zugriffsfunktionen (`rainNow(u)`, `groundWet(u)`, `underwater(u)` …), nie direkt über `u.…`. Sonst fällt der Zweig in den Varianten nicht weg.
+
+## Minecraft 26.x (Vulkan)
+
+Es gibt zwei Linien mit je eigenem Quellbaum:
+
+| Branch | Minecraft | Renderer | Java | Worktree |
+| --- | --- | --- | --- | --- |
+| `main` | 1.21.4 | OpenGL, Übergabe über IOSurfaces | 21 | `m3render/` |
+| `mc26` | 26.4.1 und 26.4 (eine Jar), 26.3 (eigene Jar) | Vulkan, geteilte Texturen | 25 | `m3render-mc26/` |
+
+Der Rest dieser Datei beschreibt die Technik beider Linien. Pfade, Startbefehle und alles zu OpenGL gelten für 1.21.4. Für 26.x gilt:
+
+- **Nur Vulkan** (Wunsch des Nutzers: „wenn es vulcan gibt dann ist ne vulcan version doch viel sinniger als wieder opengl“). `VulkanBridge` holt über `VK_EXT_metal_objects` das MTLDevice und die MTLTextures des Spiels. Eine Timeline-Semaphore ist als MTLSharedEvent exportiert: `handOver()` signalisiert nach der Arbeit des Spiels, Metal wartet darauf, `takeBack()` lässt das Spiel auf Metal warten. Die CPU wartet nie, nichts wird kopiert.
+- `VulkanFeatureSetsMixin` schaltet die Erweiterung ein. `PreferredGraphicsApiMixin` lässt „Default“ auf dem Mac zuerst Vulkan nehmen (26.3 nähme sonst OpenGL). Nach einem Absturz beim Start stellt Minecraft selbst auf OpenGL um. Dann bleibt der Mod aus und zeigt beim Betreten der Welt einen Hinweis (`M3RenderMod.tellFailure`).
+- Die Tiefe des Spiels ist umgekehrt (1 nah, 0 fern). `PostPipeline` rechnet die Projektion um, die Shader sind gleich geblieben.
+- Unterschiede zwischen 26.3 und 26.4 liegen in `src/compat/26.3/java` und `src/compat/26.4/java` (`Compat`, `gui/Panel*`, `mixin/HiddenWindowMixin`). Alles andere ist gemeinsam.
+- Pflanzen erben von `VegetationBlock`. `BushBlock` ist in 26.x nur noch ein einzelner Block.
+
+Bauen (im Worktree `m3render-mc26/`, `JAVA_HOME` auf JDK 25):
+
+```sh
+./gradlew build            # build/26.4/libs/m3render-<version>+mc26.4.jar
+./gradlew build -Pmc=26.3  # build/26.3/libs/m3render-<version>+mc26.3.jar
+```
+
+Testen:
+
+- `scripts/run_shader_lab.py --hidden --version 26.4.1 --instance <Ordner>`. Spieldateien mit Fabric Loader 0.20.1 kommen aus `M3RENDER_MINECRAFT_DIR`.
+- Die Instanz muss auf einer APFS-Platte liegen. Beim Umwandeln alter Welten scheitert Minecraft auf exFAT an den `._*`-Dateien. Die Fragen zum Umwandeln beantwortet der versteckte Client selbst. Immer mit einer Kopie der Welt arbeiten: eine umgewandelte Welt läuft nicht mehr in 1.21.4.
+- Pseudo-Befehl `#window <Breite> <Höhe>` ändert die Fenstergröße mitten im Lauf.
+- `skyDarken=0` in `info.txt` sowie die MoltenVK-Warnung „does not support disabling primitive restart“ sind harmlos.
+
+## Veröffentlichen
+
+1. Version in `gradle.properties` erhöhen, beide Jars bauen, testen, `CHANGELOG.md` ergänzen, committen und pushen (nur mit Auftrag).
+2. Release mit den fertigen Jars anlegen: `gh release create v<Version> --target mc26 --notes-file <Text> <Jars>`. Eine Jar heißt immer `m3render-<Version>+mc<Minecraft-Linie>.jar`.
+3. Der Workflow `.github/workflows/publish.yml` lädt genau diese Jars zu Modrinth, CurseForge und Nexus Mods hoch. Er baut nichts selbst. Von Hand starten: Actions → Publish → Run workflow, oder `gh workflow run publish.yml -f tag=v<Version>`, auch nur für einzelne Seiten.
+4. Planet Minecraft und das Minecraft Forum haben keine Schnittstelle. Dort Text und Links von Hand anpassen.
+
+Die Schlüssel liegen als Secrets im GitHub-Repo (`MODRINTH_TOKEN`, `CURSEFORGE_TOKEN`, `NEXUSMODS_API_KEY`), nie in Dateien.
 
 ## Architektur und Tempo (25.12.)
 
@@ -638,7 +678,7 @@ Weitere Messungen vom 25.12.:
 - Flug mit 25 Blöcken/s: 118–120 fps, P99 11 ms.
 - Brandung: siehe Surf-Sets, „Kosten“.
 - Meer hinter dem Weltrand: 3–8 % auf HIGH, wenn das Meer im Bild ist.
-- **Übergabe GL↔Metal**: `glFlush` statt `glFinish`. Die GPU führt die Arbeit in der Reihenfolge der Übergabe aus (GL-Kopien, dann Metal, dann GL-Blit), während die CPU den Rest des Frames baut. `gpuAvgMs` kommt aus einem Completion-Handler; GL- und Metal-Arbeit überlappen sich, zählt also nur grob. Entscheidend sind fps und P99. `--set strictSync=true` (nur Lab) schaltet die alte serielle Übergabe zum Vergleich ein.
+- **Übergabe GL↔Metal** (nur 1.21.4): `glFlush` statt `glFinish`. Die GPU führt die Arbeit in der Reihenfolge der Übergabe aus (GL-Kopien, dann Metal, dann GL-Blit), während die CPU den Rest des Frames baut. `gpuAvgMs` kommt aus einem Completion-Handler; GL- und Metal-Arbeit überlappen sich, zählt also nur grob. Entscheidend sind fps und P99. `--set strictSync=true` (nur Lab) schaltet die alte serielle Übergabe zum Vergleich ein.
 - **Render Scale** (`renderScale`, 0,5–1, Tab Looks > Performance): `lightScene` läuft auf einem kleineren Gitter (`gLitTex`), die Probes auf der Hälfte davon. `composite` skaliert mit `upsampleLit` hoch: 4 Gitterzellen, nach Tiefe gewichtet, und die Texturdetails kommen als Verhältnis Pixelfarbe / Zellfarbe zurück. Das geschieht in dem Anteil, den `lightScene` in Alpha schreibt (`detail`: 1 für Textur × Licht, 0 für Himmel, Wasser, Spiegelungen, Nebel). Damit das stimmt, liest `lightScene` `raw` **nearest** (gleiches Pixel wie die Tiefe). 0,35 bringt gegenüber 0,5 kaum etwas mehr (Fixkosten), daher Minimum 0,5.
 - **Messen**: `--set preset=LOW` wendet im Lab zuerst ein eingebautes Preset an, die anderen `--set` kommen darüber. `--set perfSkip=<Bits>` lässt Teile weg (nur Zeitmessung, das Bild ist dann falsch): 1 Ozean-FFT, 2 Himmel, 4 Probes, 8 Behind-Pass, 16 `lightScene`, 32 Bloom, 64 rayPass, 128 composite, 256 Pfützen-Update; in `lightScene`: 512 alles (früh raus), 1024 Meer-Marsch (`marchSea`, `seaBeam`, `seaTrace`), 2048 alles ab der Schattierung, 4096 volles Wassermodell, 8192 Nässe, 16384 Relief. **32768** misst jeden Pass einzeln per GPU-Zeitstempel (`passes:` in der `timings=`-Zeile von `info.txt`); die Pässe überlappen sich, die Zeiten also nicht addieren. **65536** erzwingt die allgemeinen Kernel ohne Varianten. **131072** lässt die Lichtboxen der Wolken aus, **262144** `cloudView`. Die Bits 512–16384 tun das auch, deshalb nur untereinander vergleichen.
 - **`noinline` für seltene, große Funktionen**: `openSea` deckt nur ein paar Pixelzeilen, belegte eingebettet aber in ganz `lightScene` Register. Mit `__attribute__((noinline))` fiel `light` am Ufer von 8,5 auf 7,2 ms. Bei `breakerLook`, `marchSea`, `seaGapAt`, `screenReflection`, `waterColumnAt` und den Unterwasser- und Explosionsfunktionen brachte es nichts oder schadete. Einzeln messen, und zwar abwechselnd (A B A B): Dieselbe Jar schwankt je nach Last des Macs um 10 %.
