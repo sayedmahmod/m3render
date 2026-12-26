@@ -128,7 +128,10 @@ Testen:
 1. Version in `gradle.properties` erhöhen, beide Jars bauen, testen, `CHANGELOG.md` ergänzen, committen und pushen (nur mit Auftrag).
 2. Release mit den fertigen Jars anlegen: `gh release create v<Version> --target mc26 --notes-file <Text> <Jars>`. Eine Jar heißt immer `m3render-<Version>+mc<Minecraft-Linie>.jar`.
 3. Der Workflow `.github/workflows/publish.yml` lädt genau diese Jars zu Modrinth, CurseForge und Nexus Mods hoch. Er baut nichts selbst. Von Hand starten: Actions → Publish → Run workflow, oder `gh workflow run publish.yml -f tag=v<Version>`, auch nur für einzelne Seiten.
-4. Planet Minecraft und das Minecraft Forum haben keine Schnittstelle. Dort Text und Links von Hand anpassen.
+4. Planet Minecraft und das Minecraft Forum haben keine Schnittstelle. Dort Datei, Text und Links von Hand anpassen. Vorlage für alle Beschreibungen ist `docs/CURSEFORGE.md`. Planet Minecraft hat nur eine Datei (immer die neueste Linie), die anderen verlinken auf die GitHub-Releases. Im Forum ist `[size=…]` in Pixeln, `[header]` und `[hr]` zeigt es als Text an.
+5. Beschreibungstexte ändert der Workflow nirgends, er lädt nur Dateien hoch.
+
+Eine neue Minecraft-Linie braucht einen Eintrag in der Matrix des Workflows. Nexus kann nur bestehende Dateien fortschreiben: die erste Datei einer Linie dort von Hand hochladen (Zip, `.jar` geht nicht) und ihre „File ID“ aus „Advanced“ unter `nexus:` eintragen. Bei einem Release nimmt der Workflow die Fassung aus dem Tag, bei „Run workflow“ die vom gewählten Branch. Beide Branches gleich halten.
 
 Die Schlüssel liegen als Secrets im GitHub-Repo (`MODRINTH_TOKEN`, `CURSEFORGE_TOKEN`, `NEXUSMODS_API_KEY`), nie in Dateien.
 
