@@ -26,6 +26,8 @@ M3 Render is a client-side Fabric mod. Minecraft still draws the world as usual,
 
 On an M3 Pro at 2560×1440, the LOW preset averages **154 fps** and HIGH without depth of field **77 fps**. Complementary Reimagined averages 55 fps in the same scenes. See [Performance](#performance).
 
+The pictures rest on **physics and published measurements**: a JONSWAP wave spectrum, Fresnel's equations, absorption spectra of real water, black-body fire and a thin lens. [The science behind it](#the-science-behind-it) shows the formulas and plots.
+
 Everything runs as native `.metal` kernels. Nothing goes through Apple's OpenGL-to-Metal translation of GLSL.
 
 ---
@@ -34,6 +36,7 @@ Everything runs as native `.metal` kernels. Nothing goes through Apple's OpenGL-
 
 - [Gallery](#gallery)
 - [Features](#features)
+- [The science behind it](#the-science-behind-it)
 - [Comparison with Complementary Reimagined](#comparison-with-complementary-reimagined)
 - [Performance](#performance)
 - [Requirements](#requirements)
@@ -76,7 +79,7 @@ Unedited in-game screenshots with the ULTRA preset, framed like photos from a fu
 - **Night sky:** stars, the Milky Way, all moon phases, and northern lights over cold biomes.
 - **Rainbows** opposite the sun after rain.
 - **Nether and End** have their own haze and sky instead of overworld light.
-- **Physical atmosphere.** The sun and moon have discs, and the sky's colour follows the sun's height.
+- **Atmosphere.** The sun and moon have discs, and the sky's colour follows the sun's height.
 - **Cloud settings:** coverage, cloud type (flat stratocumulus to towering cumulus), base height, thickness, detail, drift speed and cirrus amount.
 
 ### 🌊 Water
@@ -118,6 +121,190 @@ Unedited in-game screenshots with the ULTRA preset, framed like photos from a fu
 - **Explosions** with a volumetric fireball that turns into smoke, a ring of dust, flying debris, sparks and camera shake. The blast lights its surroundings, and under water it becomes a cloud of steam.
 - **Presets:** LOW, MEDIUM, HIGH and ULTRA. You can also save your own looks.
 - **Target FPS:** set a frame rate, and the mod lowers the render scale when the GPU cannot hold it.
+
+---
+
+## The science behind it
+
+Where nature has a formula, M3 Render uses it. The sea comes out of a measured wave spectrum, the water's colour out of its absorption spectrum, and a fireball's colour out of its temperature. One block counts as one metre.
+
+The plots below are not illustrations. [`scripts/science/make_plots.py`](scripts/science/make_plots.py) draws them from the mod's own Java classes and from the constants in [`native/Shaders.metal`](native/Shaders.metal). The numbers in brackets point to the [references](#references).
+
+| Phenomenon | Model | Where |
+|---|---|---|
+| Ocean waves | JONSWAP spectrum, Hasselmann spreading, FFT synthesis [1–3] | `OceanSpectrum.java`, `oceanRows`, `oceanColumns` |
+| Whitecaps | Folding of the surface, share of the sea by wind speed [4] | `oceanColumns`, `whitecapRarity` |
+| Surf | Green's law, breaking at a fixed ratio of height to depth | `surfShoal` |
+| Reflection and refraction | Exact Fresnel equations, Snell's law | `fresnelWater` |
+| Sun glitter | Beckmann microfacets [5] | `beckmannD` |
+| Water colour | Absorption and scattering spectra, Beer–Lambert law [6–8] | `WaterOptics.java`, `waterOptics` |
+| Clouds | Henyey–Greenstein phase functions, three orders of scattering [9–12] | `cloudMarch` |
+| Explosions | Black-body radiation | `blastGlow` |
+| Depth of field | Thin lens in front of a full-frame sensor | `lensBlur` |
+| Shadows | Voxel traversal, percentage closer soft shadows [13, 14] | `traceSun`, `probeFilter` |
+
+### The sea is a sum of waves
+
+The wind sets how much energy each wave frequency carries. This is the JONSWAP spectrum, measured in the North Sea in 1973:
+
+```math
+S(\omega) = \frac{\alpha g^2}{\omega^5}\,\exp\!\left[-\frac{5}{4}\left(\frac{\omega_p}{\omega}\right)^4\right]\gamma^{\,r},
+\qquad
+r = \exp\!\left[-\frac{(\omega-\omega_p)^2}{2\sigma^2\omega_p^2}\right],
+\qquad
+\gamma = 3.3
+```
+
+An older swell runs under it, longer and turned a little off the wind. It holds 30 % of the variance. Long waves keep in line, short ones run in every direction:
+
+```math
+D(\omega,\theta) \propto \cos^{2s}\!\frac{\theta}{2},
+\qquad
+s = \begin{cases} 6.97\,(\omega/\omega_p)^{4.06} & \omega \le \omega_p \\ 9.77\,(\omega/\omega_p)^{-2.2} & \omega > \omega_p \end{cases}
+```
+
+![Wave spectrum and the resulting sea surface](docs/images/science/ocean_spectrum.png)
+
+Each frame, the GPU moves every wave on with the dispersion of deep water and adds them all up:
+
+```math
+\eta(\mathbf{x},t) = \sum_{\mathbf{k}} \left[ h_0(\mathbf{k})\,e^{i\omega t} + h_0^{*}(-\mathbf{k})\,e^{-i\omega t} \right] e^{i\mathbf{k}\cdot\mathbf{x}},
+\qquad
+\omega = \sqrt{g\,|\mathbf{k}|}
+```
+
+Three grids of 256 × 256 waves, 256, 48 and 9 blocks wide, cover everything from the swell down to ripples. Nine complex 2D FFTs per frame deliver height, displacement and its derivatives. The *Wave Height* setting is the significant wave height of oceanography, four standard deviations of the surface, $H_s = 4\sigma_\eta$.
+
+### Crests that break
+
+Water also moves sideways toward the crests, by $\mathbf{D}$. Where the surface squeezes together until it folds, the Jacobian of that motion drops, and foam appears:
+
+```math
+J = \left(1 + \lambda\,\partial_x D_x\right)\left(1 + \lambda\,\partial_z D_z\right) - \left(\lambda\,\partial_x D_z\right)^2
+```
+
+How much of the sea may break follows ship and platform observations of whitecaps, $W = 3.84 \cdot 10^{-6}\,U^{3.41}$ for a wind speed $U$ in m/s. About a third of that is breaking at any moment. The rest is foam that is left behind.
+
+Near a beach, waves grow with Green's law and break where they reach 0.78 of the water depth:
+
+```math
+H(h) \propto h^{-1/4},
+\qquad
+H_b = 0.78\,h_b
+```
+
+![Shoaling waves and whitecap coverage](docs/images/science/surf_whitecaps.png)
+
+### Mirror and window
+
+Water reflects 2 % of the light when you look straight down and all of it at a grazing angle. M3 Render solves the full Fresnel equations with $n = 1.333$ instead of the usual Schlick approximation:
+
+```math
+R = \frac{1}{2}\left[\left(\frac{\cos\theta_i - n\cos\theta_t}{\cos\theta_i + n\cos\theta_t}\right)^2 + \left(\frac{\cos\theta_t - n\cos\theta_i}{\cos\theta_t + n\cos\theta_i}\right)^2\right],
+\qquad
+\sin\theta_i = n\sin\theta_t
+```
+
+![Fresnel reflectance from above and below](docs/images/science/fresnel.png)
+
+From under water the same equations give **Snell's window**. Past the critical angle $\theta_c = \arcsin(1/n) \approx 48.6°$ no light comes in from above, and the surface turns into a mirror. Dive and look up to see it.
+
+### Why every lake has its own colour
+
+Pure water swallows red light. Algae, dissolved plant dye and silt take their own share of the spectrum:
+
+```math
+a(\lambda) = a_w(\lambda) + A\left[0.24\,G_{440,28} + 0.15\,G_{675,22} + 0.018\right] + B\,e^{-0.014(\lambda-440)} + 0.195\,S\,e^{-0.011(\lambda-440)}
+```
+
+$a_w$ is the measured absorption of pure water, $G_{\mu,s}$ a Gaussian peak of chlorophyll, and $A$, $B$ and $S$ stand for algae, dye and silt. Eight mixtures run from clear tropical sea to mangrove mud. The biome and the size of the water pick one, or you do.
+
+![Absorption spectra and colours of the eight water types](docs/images/science/water_types.png)
+
+The light that reaches your eye falls off with the Beer–Lambert law. The colour of deep water is the ratio of what comes back to what gets lost, with $b$ for scattering and $b_b$ for its backward part:
+
+```math
+T(d) = e^{-(a+b)\,d},
+\qquad
+R_\infty = 0.33\,\frac{b_b}{a+b_b}
+```
+
+The strips on the right show absorption alone. The squares show $R_\infty$, brightened to screen level.
+
+### Light inside a cloud
+
+Droplets throw light mostly forward, which gives clouds a bright rim in front of the sun. The Henyey–Greenstein function describes it:
+
+```math
+p(\theta, g) = \frac{1}{4\pi}\,\frac{1-g^2}{\left(1+g^2-2g\cos\theta\right)^{3/2}}
+```
+
+With single scattering alone, a thick cloud would be black inside. Real light bounces from droplet to droplet, loses its direction and gets further. M3 Render sums three orders, each one reaching deeper and scattering more evenly than the last:
+
+```math
+L = L_\odot \sum_{i=0}^{2} c_i\,p_i(\theta)\,e^{-\beta_i\tau},
+\qquad
+\beta = (1,\ 0.32,\ 0.09),
+\qquad
+c = (11,\ 6.5,\ 2.6)
+```
+
+![Phase functions and light against optical depth](docs/images/science/clouds.png)
+
+### Fire glows by its temperature
+
+An explosion starts at up to 3400 K and cools down. Its colour is not picked from a palette. It is thermal radiation at three wavelengths, in Wien's form of Planck's law:
+
+```math
+L_\lambda(T) = \exp\!\left(C_\lambda - \frac{hc}{\lambda k_B T}\right),
+\qquad
+\frac{hc}{k_B} = 14388\ \mathrm{\mu m\,K}
+```
+
+At these temperatures Wien's form is within 0.1 % of Planck's. The constants $C_\lambda$ set exposure and white balance.
+
+![Radiance of the fireball by temperature](docs/images/science/fire.png)
+
+### A camera with a real lens
+
+The field of view fixes the focal length $f$ on a 24 mm high sensor, and the f-number $N$ fixes the opening. With the focus at distance $s$, a point at distance $z$ becomes a disc of diameter
+
+```math
+c(z) = \frac{f}{N}\cdot\frac{f}{s-f}\cdot\frac{|z-s|}{z},
+\qquad
+f = \frac{12\ \mathrm{mm}}{\tan(\mathrm{FOV}/2)}
+```
+
+![Blur disc by distance for four lenses](docs/images/science/lens.png)
+
+At strength 1 this is the physical lens. The default strength is 2, because Minecraft's wide field of view would show almost no blur otherwise.
+
+### Where art takes over
+
+Not everything is a simulation, and a game does not need it to be:
+
+- The **sky's colours** are chosen by hand for day, dusk and night. Only the glow around the sun follows a phase function.
+- **Rainbows** are painted at about the angles where nature puts them, around 41° and 52° from the point opposite the sun.
+- **Caustics, foam patterns, cloud shapes and lightning channels** are procedural.
+- The final picture goes through an **ACES-like film curve** [15] and a colour grade.
+
+### References
+
+1. J. Tessendorf, *Simulating Ocean Water*, SIGGRAPH course notes, 2001.
+2. K. Hasselmann et al., *Measurements of wind-wave growth and swell decay during the Joint North Sea Wave Project (JONSWAP)*, 1973.
+3. D. E. Hasselmann, M. Dunckel, J. A. Ewing, *Directional wave spectra observed during JONSWAP 1973*, 1980.
+4. E. C. Monahan, I. Ó Muircheartaigh, *Optimal power-law description of oceanic whitecap coverage dependence on wind speed*, 1980.
+5. P. Beckmann, A. Spizzichino, *The Scattering of Electromagnetic Waves from Rough Surfaces*, 1963.
+6. R. M. Pope, E. S. Fry, *Absorption spectrum (380–700 nm) of pure water*, 1997.
+7. A. Morel, L. Prieur, *Analysis of variations in ocean color*, 1977.
+8. N. G. Jerlov, *Marine Optics*, 1976. The mixture of algae, dye and silt follows the Three.js *Water Pro* demo.
+9. L. G. Henyey, J. L. Greenstein, *Diffuse radiation in the galaxy*, 1941.
+10. A. Schneider, N. Vos, *The Real-time Volumetric Cloudscapes of Horizon Zero Dawn*, SIGGRAPH 2015.
+11. S. Hillaire, *Physically Based Sky, Atmosphere and Cloud Rendering in Frostbite*, SIGGRAPH 2016.
+12. M. Wrenninge, C. Kulla, V. Lundqvist, *Oz: The Great and Volumetric*, SIGGRAPH 2013.
+13. J. Amanatides, A. Woo, *A Fast Voxel Traversal Algorithm for Ray Tracing*, 1987.
+14. R. Fernando, *Percentage-Closer Soft Shadows*, 2005.
+15. K. Narkowicz, *ACES Filmic Tone Mapping Curve*, 2016.
 
 ---
 
@@ -299,7 +486,8 @@ To repeat the comparison above, run `scripts/benchmark/run_benchmark.sh` and the
 │   ├── m3metal.mm             JNI bridge, textures, pipelines, GL/Metal hand-off
 │   └── build.sh               builds libm3metal.dylib (Gradle calls it)
 ├── scripts/                  shader lab, test launcher, relief map generators
-│   └── benchmark/             benchmark tour, runner, comparison image builder
+│   ├── benchmark/             benchmark tour, runner, comparison image builder
+│   └── science/               plots of the science section, drawn from the mod's own code
 └── docs/                     gallery, benchmark results, images, developer notes (KNOWLEDGE.md)
 ```
 

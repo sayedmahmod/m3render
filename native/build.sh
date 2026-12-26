@@ -12,7 +12,8 @@ fi
 SDK="$(xcrun --sdk macosx --show-sdk-path)"
 JAVA_HOME="${JAVA_HOME:-/Library/Java/JavaVirtualMachines/temurin-21.jdk/Contents/Home}"
 cp "$ROOT/Shaders.metal" "$OUT/Shaders.metal"
-xcrun clang++ -shared -fobjc-arc -fPIC -std=c++17 -arch arm64 \
+# The install name keeps the path of this checkout out of the published library.
+xcrun clang++ -shared -install_name @rpath/libm3metal.dylib -fobjc-arc -fPIC -std=c++17 -arch arm64 \
   -mmacosx-version-min=13.0 \
   -DGL_SILENCE_DEPRECATION \
   -I"$JAVA_HOME/include" \

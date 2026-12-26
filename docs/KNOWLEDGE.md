@@ -37,6 +37,7 @@ Das Gradle-Projekt liegt im Projektordner selbst. Aufbau:
 | `native/` | `Shaders.metal` (alle Kernel), `m3metal.mm` (JNI/Metal), `build.sh` |
 | `scripts/` | `run_shader_lab.py`, `launch_client.py`, Generatoren für Relief-Karten, `requirements.txt` |
 | `scripts/benchmark/` | Tour-Szenen, Benchmark-Lauf, Bildvergleich-Generator |
+| `scripts/science/` | Plots für das README-Kapitel „The science behind it“ (`docs/images/science/`). Ozean und Wassertabelle kommen über `Dump.java` aus den Klassen der Mod, die übrigen Kurven nutzen Formeln und Konstanten aus `Shaders.metal`. Nach Änderungen an diesen Konstanten neu zeichnen und README-Formeln prüfen |
 | `docs/` | Diese Datei, `benchmark.md`, `images/` für die README |
 | `lab-instance/` | Test-Instanz (nicht im Git): Welten `capture_ground` (Lab-Fläche) und `tour` (Benchmark mit Villa), Mods, Complementary-Zip |
 | `play-instance/` | Spiel-Instanz des Nutzers (nicht im Git) |
