@@ -1,0 +1,7 @@
+{
+  "required": true,
+  "package": "m3bench",
+  "compatibilityLevel": "JAVA_25",
+  "client": ["UncappedSurfaceMixin"],
+  "injectors": { "defaultRequire": 3 }
+}

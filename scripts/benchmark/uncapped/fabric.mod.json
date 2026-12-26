@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "id": "m3bench",
+  "version": "1.0.0",
+  "name": "M3 Render benchmark helper",
+  "description": "Lets a hidden test client render faster than the display refreshes. Not for playing.",
+  "environment": "client",
+  "mixins": ["m3bench.mixins.json"],
+  "depends": { "fabricloader": ">=0.20.0" }
+}

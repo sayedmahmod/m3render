@@ -24,7 +24,7 @@ M3 Render is a client-side Fabric mod. Minecraft still draws the world as usual,
 - **volumetric explosions** that light up what stands around them
 - a **camera** with depth of field, bloom, god rays and colour grading
 
-On an M3 Pro at 2560×1440, the LOW preset averages **117 fps**, HIGH **62 fps** and ULTRA **60 fps** (including depth of field). Complementary Reimagined averages 53 fps in the same run. See [Performance](#performance).
+On an M3 Pro at 2560×1440 on Minecraft 26.4.1, the LOW preset averages **169 fps**, HIGH **74 fps** and ULTRA **69 fps** (including depth of field). On average that is faster than BSL, Complementary, Photon, Bliss and Solas at comparable settings on the same Vulkan renderer. See [Performance](#performance).
 
 The pictures rest on **physics and published measurements**: a JONSWAP wave spectrum, Fresnel's equations, absorption spectra of real water, black-body fire and a thin lens. [The science behind it](#the-science-behind-it) shows the formulas and plots.
 
@@ -310,7 +310,7 @@ Not everything is a simulation, and a game does not need it to be:
 
 ## Comparison with Complementary Reimagined
 
-The screenshots come from a normal survival world, taken at eye level with FOV 70. There is no test plot.
+The screenshots come from Minecraft 1.21.4 and a normal survival world, taken at eye level with FOV 70. There is no test plot.
 
 Each image shows the same frame four times:
 
@@ -350,6 +350,33 @@ The benchmark has 17 scenes in total. All of them, including vanilla and MEDIUM,
 
 ## Performance
 
+### Minecraft 26.4.1 on Vulkan
+
+![Average fps on Vulkan](docs/images/fps_chart_vulkan.png)
+
+M3 Render 1.1.1 against six shader packs that aim for a similar look. The packs run through Iris on the same Vulkan renderer. Test system: MacBook Pro with M3 Pro, 2560×1440, render distance 12 chunks, VSync off, measured on 26 December 2026. The numbers are averages over 17 scenes.
+
+| Renderer | High settings | Ultra settings |
+|---|---:|---:|
+| **M3 Render** | **74 fps** | **69 fps** |
+| BSL 10.1.10 | 68 fps | 62 fps |
+| Complementary Reimagined r5.10.1 | 51 fps | not measured |
+| Complementary Unbound r5.10.1 | 50 fps | 21 fps |
+| Photon 1.4 | 41 fps | 36 fps |
+| Bliss 2.1.2 (default / with global illumination) | 37 fps | 33 fps |
+| Solas 3.10 | 33 fps | 27 fps |
+
+M3 Render also has two faster presets: **LOW** averages **169 fps** and **MEDIUM** **110 fps**.
+
+- On average M3 Render is the fastest renderer at both levels. BSL comes closest and is faster in the four rain scenes.
+- Photon and Bliss draw the most similar things, with volumetric clouds and detailed water. M3 Render HIGH runs 80 % faster than Photon HIGH and twice as fast as Bliss.
+- "High" and "ultra" are what each author calls them. The settings of different shaders never match exactly.
+- The surf was off, and the test client ran hidden, without showing its frames on the display. All conditions, every scene and frame times are in **[docs/benchmark-vulkan.md](docs/benchmark-vulkan.md)**.
+
+![Village street with M3 Render and five shader packs at their ultra settings](docs/images/compare_vulkan_village_street.jpg)
+
+### Minecraft 1.21.4 on OpenGL
+
 ![Average fps](docs/images/fps_chart_2026-12.png)
 
 Test system: MacBook Pro with M3 Pro, rendered at 2560×1440, render distance 12 chunks, VSync off. Measured on 26 December 2026 on Minecraft 1.21.4 with the `Natural` look and default presets (including volumetric clouds, rebuilt ocean/surf and depth of field on HIGH and ULTRA). The table shows averages over 17 scenes.
@@ -388,8 +415,8 @@ Pick the file for your Minecraft version:
 
 | Minecraft | File | Renderer it works with | Source |
 |---|---|---|---|
-| 26.4.1, 26.4 | `m3render-1.1.0+mc26.4.jar` | Vulkan | branch [`mc26`](https://github.com/sayedmahmod/m3render/tree/mc26) |
-| 26.3 | `m3render-1.1.0+mc26.3.jar` | Vulkan | branch [`mc26`](https://github.com/sayedmahmod/m3render/tree/mc26) |
+| 26.4.1, 26.4 | `m3render-1.1.1+mc26.4.jar` | Vulkan | branch [`mc26`](https://github.com/sayedmahmod/m3render/tree/mc26) |
+| 26.3 | `m3render-1.1.1+mc26.3.jar` | Vulkan | branch [`mc26`](https://github.com/sayedmahmod/m3render/tree/mc26) |
 | 1.21.4 | `m3render-1.0.0.jar` | OpenGL | branch [`main`](https://github.com/sayedmahmod/m3render/tree/main) |
 
 Windows, Linux and Intel Macs are **not supported**, because the whole renderer is written for Metal.
@@ -491,7 +518,7 @@ python3 -m venv .venv && ./.venv/bin/pip install -r scripts/requirements.txt
 
 Add `--hidden` to run the test client without a window on the screen.
 
-To repeat the comparison above, run `scripts/benchmark/run_benchmark.sh` and then `scripts/benchmark/make_images.py`. Details are in [docs/benchmark.md](docs/benchmark.md).
+To repeat the comparison on Minecraft 1.21.4, run `scripts/benchmark/run_benchmark.sh` and then `scripts/benchmark/make_images.py`. Details are in [docs/benchmark.md](docs/benchmark.md). For the Vulkan benchmark, use `run_versions.py` and `report_versions.py` in the same folder, see [docs/benchmark-vulkan.md](docs/benchmark-vulkan.md).
 
 ---
 
@@ -517,6 +544,6 @@ To repeat the comparison above, run `scripts/benchmark/run_benchmark.sh` and the
 - The clouds follow the ideas from Guerrilla Games' *Nubis* (Horizon Zero Dawn) and Sébastien Hillaire's *Physically Based Sky, Atmosphere and Cloud Rendering in Frostbite*.
 - The ocean follows Jerry Tessendorf's *Simulating Ocean Water* and uses the JONSWAP spectrum.
 - The tonemap is based on the ACES filmic curve.
-- [Complementary Reimagined](https://modrinth.com/shader/complementary-reimagined) by EminGT is used only as the comparison baseline. It is not part of this project.
+- [Complementary Reimagined](https://modrinth.com/shader/complementary-reimagined) by EminGT and the other shader packs in the benchmarks are used only for comparison. They are not part of this project.
 
 M3 Render is released under the [MIT License](LICENSE).
