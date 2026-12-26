@@ -42,14 +42,14 @@ jobs:
             games: "26.3"
             versions: "26.3"
             java: "25"
-            nexus: ""
+            nexus: "8713095"
           - line: "26.4"
             games: "26.4 and 26.4.1"
             versions: |
               26.4
               26.4.1
             java: "25"
-            nexus: ""
+            nexus: "8713092"
     env:
       GH_TOKEN: ${{ github.token }}
       TAG: ${{ github.event.release.tag_name || inputs.tag }}
@@ -121,6 +121,6 @@ jobs:
           file_id: ${{ matrix.nexus }}
           filename: ${{ steps.get.outputs.zip }}
           version: ${{ steps.get.outputs.mod }}
-          display_name: M3 Render for Minecraft ${{ matrix.games }}
+          display_name: M3 Render ${{ steps.get.outputs.mod }} for Minecraft ${{ matrix.games }}
           description: For Minecraft ${{ matrix.games }} with Fabric. Unzip, then put the jar into your mods folder.
           archive_existing_version: true
