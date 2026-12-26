@@ -72,6 +72,8 @@ def main() -> int:
     parser.add_argument("--runs", type=Path, default=HERE / "runs.txt")
     parser.add_argument("--scenes", type=Path, default=HERE / "tour.txt")
     parser.add_argument("--out", type=Path, default=ROOT / "docs/images")
+    parser.add_argument("--chart", default="fps_chart.png", help="chart filename written inside --out")
+    parser.add_argument("--no-hero", action="store_true", help="keep the existing hero.jpg")
     parser.add_argument("--hero", default="village_street", help="scene used for hero.jpg (M3 ULTRA)")
     args = parser.parse_args()
 
@@ -91,8 +93,9 @@ def main() -> int:
             label(draw, x, y, f"{name.replace(' r5.8.1', '')}  ·  {data[name][scene][0]:.0f} fps", font)
         sheet.save(args.out / f"compare_{scene}.jpg", quality=86, optimize=True, progressive=True)
 
-    hero = Image.open(args.lab / runs["M3 ULTRA"] / f"{args.hero}_20_final.png").convert("RGB")
-    hero.resize((1600, 900), Image.LANCZOS).save(args.out / "hero.jpg", quality=88, optimize=True, progressive=True)
+    if not args.no_hero:
+        hero = Image.open(args.lab / runs["M3 ULTRA"] / f"{args.hero}_20_final.png").convert("RGB")
+        hero.resize((1600, 900), Image.LANCZOS).save(args.out / "hero.jpg", quality=88, optimize=True, progressive=True)
 
     # Horizontal bars: average fps, whisker at the slowest scene.
     rows = [(n, sum(v[0] for v in d.values()) / len(d), min(v[0] for v in d.values())) for n, d in data.items()]
@@ -111,7 +114,7 @@ def main() -> int:
         draw.rectangle((left, y + 8, left + avg * scale, y + row_h - 14), fill=color)
         draw.line((left + low * scale, y + 4, left + low * scale, y + row_h - 10), fill="black", width=3)
         draw.text((left + avg * scale + 14, y + 12), f"{avg:.0f}   (slowest scene {low:.0f})", font=small, fill="black")
-    chart.save(args.out / "fps_chart.png", optimize=True)
+    chart.save(args.out / args.chart, optimize=True)
 
     print("| Scene | " + " | ".join(runs) + " |")
     print("|---|" + "---:|" * len(runs))

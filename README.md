@@ -24,7 +24,7 @@ M3 Render is a client-side Fabric mod. Minecraft still draws the world as usual,
 - **volumetric explosions** that light up what stands around them
 - a **camera** with depth of field, bloom, god rays and colour grading
 
-On an M3 Pro at 2560×1440, the LOW preset averages **154 fps** and HIGH without depth of field **77 fps**. Complementary Reimagined averages 55 fps in the same scenes. See [Performance](#performance).
+On an M3 Pro at 2560×1440, the LOW preset averages **117 fps**, HIGH **62 fps** and ULTRA **60 fps** (including depth of field). Complementary Reimagined averages 53 fps in the same run. See [Performance](#performance).
 
 The pictures rest on **physics and published measurements**: a JONSWAP wave spectrum, Fresnel's equations, absorption spectra of real water, black-body fire and a thin lens. [The science behind it](#the-science-behind-it) shows the formulas and plots.
 
@@ -319,7 +319,7 @@ Each image shows the same frame four times:
 | **Complementary Reimagined r5.8.1** (Iris, default profile) | **M3 Render LOW** |
 | **M3 Render HIGH** | **M3 Render ULTRA** |
 
-The number in each label is the fps in that scene on a MacBook Pro with M3 Pro, rendering at 2560×1440. The images and the numbers in them are from September 2026. M3 Render has become about twice as fast since then, see [Performance](#performance).
+The number in each label is the fps in that scene on a MacBook Pro with M3 Pro, rendering at 2560×1440. Both the images and the numbers come from the same run on 26 December 2026 (`Natural` look, default presets including depth of field on HIGH and ULTRA).
 
 ### Pool villa on the hill
 ![Villa with pool](docs/images/compare_villa_pool.jpg)
@@ -352,21 +352,21 @@ The benchmark has 17 scenes in total. All of them, including vanilla and MEDIUM,
 
 ![Average fps](docs/images/fps_chart_2026-12.png)
 
-Test system: MacBook Pro with M3 Pro, rendered at 2560×1440, render distance 12 chunks, VSync off. Measured on 25 December 2026. The table shows averages over 17 scenes.
+Test system: MacBook Pro with M3 Pro, rendered at 2560×1440, render distance 12 chunks, VSync off. Measured on 26 December 2026 with the `Natural` look and default presets (including volumetric clouds, rebuilt ocean/surf and depth of field on HIGH and ULTRA). The table shows averages over 17 scenes.
 
 | Renderer | Avg fps | 99th percentile frame time |
 |---|---:|---:|
-| Vanilla + Sodium | 504 | 4–6 ms |
-| Complementary Reimagined r5.8.1 | 55 | 26–34 ms |
-| **M3 Render LOW** | **154** | 8–10 ms |
-| **M3 Render MEDIUM** | **103** | 11–14 ms |
-| **M3 Render HIGH** | **77** | 13–19 ms |
-| **M3 Render ULTRA** | **72** | 14–20 ms |
+| Vanilla + Sodium | 315 | 5–13 ms |
+| Complementary Reimagined r5.8.1 | 53 | 26–35 ms |
+| **M3 Render LOW** | **117** | 9–19 ms |
+| **M3 Render MEDIUM** | **91** | 11–14 ms |
+| **M3 Render HIGH** | **62** | 14–21 ms |
+| **M3 Render ULTRA** | **60** | 15–21 ms |
 
-- Every preset is faster than Complementary's default profile here, and its frame times are more even. **LOW** reaches nearly three times the frame rate, **ULTRA** about 30 % more.
+- Every preset is faster than Complementary's default profile in every scene, and its frame times are more even. **LOW** reaches over twice the frame rate, **ULTRA** about 14 % more — even with depth of field enabled.
 - **LOW** lights the scene at half resolution and **MEDIUM** at three quarters. Both upscale the light and keep the texture detail.
-- **HIGH and ULTRA** light every pixel at full resolution with more rays.
-- Depth of field was added after these runs. It is on in HIGH and ULTRA and costs about 1.7 ms of GPU time per frame on HIGH, so expect slightly lower numbers there, or turn it off in the *Grade* tab.
+- **HIGH and ULTRA** light every pixel at full resolution with more rays and depth of field on by default (turning depth of field off in the *Grade* tab saves about 1.7 ms of GPU time per frame).
+- During this run, macOS's `CacheDelete` (`deleted`) daemon used 1.6–3.9 CPU cores in the background, which lowered the CPU-bound numbers (for comparison, on an idle machine on 25 December Vanilla averaged 504 fps and M3 LOW 154 fps; see [docs/benchmark.md](docs/benchmark.md)).
 - Surf breaking close to the camera and ray tracing cost extra. **Target FPS** in the *Looks* tab lowers the render scale for you when the GPU cannot keep up.
 - The Java garbage collector causes short stutters while you explore. All runs above used `-XX:+UseZGC -XX:+ZGenerational`. Add these flags to the JVM arguments of your launcher profile if you notice stutters.
 
