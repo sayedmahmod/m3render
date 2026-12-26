@@ -589,7 +589,8 @@ public final class BlockRelief {
             float[] plane = new float[6];
             boolean[] carve = new boolean[6];
             for (long seed = 1L; seed <= 24L && !turned && !profile.dunes; seed++) {
-                Face[] other = faces(parent, profile, seed);
+                // Spread over all bits: the first draw from small seeds is always the same variant.
+                Face[] other = faces(parent, profile, seed * 0x9E3779B97F4A7C15L);
                 for (int i = 0; i < 6; i++) {
                     turned |= other[i] != null && faces[i] != null && !Arrays.equals(other[i].uv, faces[i].uv);
                 }
