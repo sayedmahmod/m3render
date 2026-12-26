@@ -183,7 +183,7 @@ Water also moves sideways toward the crests, by $\mathbf{D}$. Where the surface 
 J = \left(1 + \lambda\,\partial_x D_x\right)\left(1 + \lambda\,\partial_z D_z\right) - \left(\lambda\,\partial_x D_z\right)^2
 ```
 
-How much of the sea may break follows ship and platform observations of whitecaps, $W = 3.84 \cdot 10^{-6}\,U^{3.41}$ for a wind speed $U$ in m/s. About a third of that is breaking at any moment. The rest is foam that is left behind.
+How much of the sea may break follows ship and platform observations of whitecaps, $W = 3.84 \cdot 10^{-6} \cdot U^{3.41}$ for a wind speed $U$ in m/s. About a third of that is breaking at any moment. The rest is foam that is left behind.
 
 Near a beach, waves grow with Green's law and break where they reach 0.78 of the water depth:
 
@@ -207,7 +207,7 @@ R = \frac{1}{2}\left[\left(\frac{\cos\theta_i - n\cos\theta_t}{\cos\theta_i + n\
 
 ![Fresnel reflectance from above and below](docs/images/science/fresnel.png)
 
-From under water the same equations give **Snell's window**. Past the critical angle $\theta_c = \arcsin(1/n) \approx 48.6°$ no light comes in from above, and the surface turns into a mirror. Dive and look up to see it.
+From under water the same equations give **Snell's window**. Past the critical angle $\theta_c = \arcsin(1/n) \approx 48.6^\circ$ no light comes in from above, and the surface turns into a mirror. Dive and look up to see it.
 
 ### Why every lake has its own colour
 
